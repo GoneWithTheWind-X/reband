@@ -9,6 +9,7 @@ namespace Reband
     class ConnEvent
     {
         public const int Connected = 8001, ConnectFailed = 8002, Disconnected = 8003;
+        public const int LinkUp = 11005;                        // "wireless security succeeded": also logged on roams and on resume
         public const int Startup = -1, ManualRetry = -2;        // internal work items, not Windows event ids
 
         public int Id;
@@ -17,7 +18,6 @@ namespace Reband
         public string Profile = "";
         public string AdapterDescription = "";
         public Guid Adapter = Guid.Empty;
-        public bool AllowRetry = true;
     }
 
     /// <summary>Reads Microsoft-Windows-WLAN-AutoConfig/Operational. Readable by a standard user, and it works with
@@ -25,7 +25,9 @@ namespace Reband
     static class WlanLog
     {
         public const string Channel = "Microsoft-Windows-WLAN-AutoConfig/Operational";
-        public const string Query = "*[System[(EventID=8001 or EventID=8002 or EventID=8003)]]";
+        // 8001 (connected) is only logged for a new connection. After sleep, hibernate or a fast-startup boot Windows
+        // resumes the old one and logs just 11005, and so does a roam between access points: watch both.
+        public const string Query = "*[System[(EventID=8001 or EventID=8002 or EventID=8003 or EventID=11005)]]";
 
         public static ConnEvent Parse(EventRecord record)
         {
@@ -44,25 +46,49 @@ namespace Reband
                 {
                     case "SSID": c.Ssid = v; break;
                     case "ProfileName": c.Profile = v; break;
-                    case "InterfaceDescription": c.AdapterDescription = v; break;
-                    case "InterfaceGuid": if (Guid.TryParse(v, out g)) c.Adapter = g; break;
+                    case "InterfaceDescription": case "Adapter": c.AdapterDescription = v; break;
+                    case "InterfaceGuid": case "DeviceGuid": if (Guid.TryParse(v, out g)) c.Adapter = g; break;
                 }
             }
             return c;
         }
 
-        /// <summary>The most recent connected / disconnected event, or null.</summary>
+        /// <summary>The most recent link-up or disconnected event, or null.</summary>
         public static ConnEvent Latest()
         {
             try
             {
-                EventLogQuery q = new EventLogQuery(Channel, PathType.LogName, "*[System[(EventID=8001 or EventID=8003)]]");
+                EventLogQuery q = new EventLogQuery(Channel, PathType.LogName, "*[System[(EventID=8001 or EventID=8003 or EventID=11005)]]");
                 q.ReverseDirection = true;
                 using (EventLogReader reader = new EventLogReader(q))
                 using (EventRecord r = reader.ReadEvent())
                     return r == null ? null : Parse(r);
             }
             catch { return null; }
+        }
+
+        /// <summary>The saved profile Windows last used for this network (11005 does not name it). Usually the SSID itself.</summary>
+        public static string FindProfile(string ssid)
+        {
+            try
+            {
+                EventLogQuery q = new EventLogQuery(Channel, PathType.LogName, "*[System[(EventID=8001)]]");
+                q.ReverseDirection = true;
+                using (EventLogReader reader = new EventLogReader(q))
+                {
+                    for (int i = 0; i < 300; i++)
+                    {
+                        using (EventRecord r = reader.ReadEvent())
+                        {
+                            if (r == null) break;
+                            ConnEvent c = Parse(r);
+                            if (c.Ssid == ssid && c.Profile.Length > 0) return c.Profile;
+                        }
+                    }
+                }
+            }
+            catch { }
+            return ssid;
         }
     }
 

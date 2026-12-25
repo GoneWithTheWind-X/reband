@@ -33,8 +33,7 @@ namespace Reband
     sealed class Engine : IDisposable
     {
         public const int MaxTries = 4;
-        const int PauseMs = 3000;                 // between disconnect and connect; the value the fix was measured with
-        const int SettleMs = 2000;                // stay on the fallback link this long before the first disconnect (see RunSession)
+        const int VerifyMs = 400;                 // after the link is up, before reading which band the driver joined
         const int FailSessionsBeforePause = 3;    // sessions in a row without success on one network ...
         const int PauseHours = 12;                // ... pause automatic retries there for this long
         const int MaxSessionsPer10Min = 6;
@@ -51,6 +50,8 @@ namespace Reband
         volatile ConnEvent signalled;
         DateTime ignoreUntil = DateTime.MinValue;   // connect events up to here were caused by our own session
         ConnEvent lastConn;
+        DateTime lastEvaluated = DateTime.MinValue;
+        readonly Dictionary<string, string> profiles = new Dictionary<string, string>();
         Status current = new Status();
 
         public Status Current { get { lock (gate) return current.Clone(); } }
@@ -105,7 +106,7 @@ namespace Reband
             if (busy)
             {
                 // A session is running on the worker thread: connects are its own, hand them over.
-                if (c.Id == ConnEvent.Connected) { signalled = c; signal.Set(); }
+                if (c.Id == ConnEvent.Connected || c.Id == ConnEvent.LinkUp) { signalled = c; signal.Set(); }
                 else if (c.Id == ConnEvent.ConnectFailed) { connectFailed = true; signal.Set(); }
                 return;
             }
@@ -128,7 +129,22 @@ namespace Reband
             if (c.Id == ConnEvent.ManualRetry) { Manual(); return; }
             if (c.Time <= ignoreUntil) return;
             if (c.Id == ConnEvent.Disconnected) { Publish(Link.Disconnected, Activity.Idle, "", "", 0, ""); return; }
-            if (c.Id == ConnEvent.Connected) Evaluate(c);
+            if (c.Id == ConnEvent.Connected && c.Profile.Length > 0) lock (profiles) profiles[c.Ssid] = c.Profile;
+            if (c.Id != ConnEvent.Connected && c.Id != ConnEvent.LinkUp) return;
+            // A new connection logs 11005 and, a moment later, 8001: look at it once.
+            if (Math.Abs((c.Time - lastEvaluated).TotalSeconds) < 3) return;
+            lastEvaluated = c.Time;
+            Evaluate(c);
+        }
+
+        string ProfileOf(string ssid)
+        {
+            lock (profiles)
+            {
+                string p;
+                if (!profiles.TryGetValue(ssid, out p)) { p = WlanLog.FindProfile(ssid); profiles[ssid] = p; }
+                return p;
+            }
         }
 
         void Startup()
@@ -144,10 +160,11 @@ namespace Reband
             CardInfo card = Wlan.Card();
             Log.Write("Started " + AppInfo.Version + " on " + ad.Description + (card.ChipLine.Length > 0 ? " (" + card.ChipLine + ")" : ""));
             if (ad.OperationalStatus != OperationalStatus.Up) { Publish(Link.Disconnected, Activity.Idle, "", "", 0, ""); return; }
+            // Whatever brought the current link up may have happened before we were started (boot, sign-in). If the
+            // driver log shows that this link is a fallback after a dropped handshake, it is still ours to repair.
             ConnEvent c = WlanLog.Latest();
-            if (c == null || c.Id != ConnEvent.Connected) { Publish(Link.Unknown, Activity.Idle, "", "", 0, ""); return; }
-            // A connect that happened just before we started (boot, sign-in) is still ours to fix; an old one is not.
-            c.AllowRetry = (DateTime.Now - c.Time).TotalSeconds < 120;
+            if (c == null || c.Id == ConnEvent.Disconnected) { Publish(Link.Unknown, Activity.Idle, "", "", 0, ""); return; }
+            lastEvaluated = c.Time;
             Evaluate(c);
         }
 
@@ -160,11 +177,12 @@ namespace Reband
                 return;
             }
             if (c.Adapter == Guid.Empty) c.Adapter = Wlan.GuidOf(ad);
+            if (c.Profile.Length == 0) c.Profile = ProfileOf(c.Ssid);
             lastConn = c;
-            Thread.Sleep(400);   // let the driver finish writing its events
+            Thread.Sleep(300);   // let the driver finish writing its events
 
             byte[] ssid = Encoding.UTF8.GetBytes(c.Ssid);
-            List<RadioEvent> events = DriverLog.Read(c.Time.AddSeconds(-12), ssid);
+            List<RadioEvent> events = DriverLog.Read(c.Time.AddSeconds(-25), ssid);
             RadioEvent last = events.LastOrDefault(x => x.IsJoin);
             if (last == null) { Publish(Link.Unknown, Activity.Idle, c.Ssid, "", 0, "Connected; the driver log shows no band"); return; }
             if (last.HighBand) { Publish(Link.High, Activity.Idle, c.Ssid, BandName(last), 0, ""); return; }
@@ -174,7 +192,6 @@ namespace Reband
 
             string key = Hex(ssid);
             string band = BandName(dropped);
-            if (!c.AllowRetry) { Publish(Link.Low, Activity.Idle, c.Ssid, BandName(last), 0, "The " + band + " handshake was dropped earlier"); return; }
             if (!Settings.Enabled)
             {
                 Log.Write(c.Ssid + ": " + band + " handshake was dropped, automatic retries are switched off");
@@ -207,7 +224,7 @@ namespace Reband
         {
             foreach (RadioEvent j in events)
             {
-                if (!j.IsJoin || !j.HighBand || j.Time > last.Time) continue;
+                if (!j.IsJoin || !j.HighBand || j.Time > last.Time || (last.Time - j.Time).TotalSeconds > 25) continue;   // same connect sequence only
                 foreach (RadioEvent e in events)
                     if (!e.IsJoin && e.Time >= j.Time && e.Time <= last.Time && DriverLog.IsHandshakeDrop(e, j.Bssid)) return j;
             }
@@ -218,8 +235,9 @@ namespace Reband
         {
             ConnEvent c = lastConn ?? WlanLog.Latest();
             NetworkInterface ad = Wlan.FindAdapter(c == null ? null : c.AdapterDescription);
-            if (c == null || c.Id != ConnEvent.Connected || ad == null || ad.OperationalStatus != OperationalStatus.Up || string.IsNullOrEmpty(c.Profile)) return;
+            if (c == null || c.Id == ConnEvent.Disconnected || ad == null || ad.OperationalStatus != OperationalStatus.Up) return;
             if (c.Adapter == Guid.Empty) c.Adapter = Wlan.GuidOf(ad);
+            if (c.Profile.Length == 0) c.Profile = ProfileOf(c.Ssid);
             byte[] ssid = Encoding.UTF8.GetBytes(c.Ssid);
             RunSession(c, ssid, Hex(ssid), "5 GHz", false);
         }
@@ -235,29 +253,31 @@ namespace Reband
             Log.Write(c.Ssid + ": " + (automatic ? band + " handshake was dropped by the driver, fell back to 2.4 GHz" : "manual retry") + " - reconnecting");
             try
             {
+                int settleMs = Settings.Tuning("SettleMs", 2000), pauseMs = Settings.Tuning("PauseMs", 3000);
+                DateTime linkUp = automatic ? c.Time : DateTime.MinValue;     // when the 2.4 GHz link we are on came up
                 for (int i = 1; i <= MaxTries && !stopping; i++)
                 {
                     tries = i;
-                    if (i == 1 && automatic)
-                    {
-                        // Measured: when the first disconnect follows the fallback connect within half a second, the next
-                        // 5 GHz attempt fails almost every time. Two seconds on the 2.4 GHz link first avoids that.
-                        Publish(Link.Low, Activity.Drop, c.Ssid, "2.4 GHz", i, "");
-                        Thread.Sleep(SettleMs);
-                    }
+                    Publish(Link.Low, i == 1 && automatic ? Activity.Drop : Activity.Retrying, c.Ssid, "2.4 GHz", i, "");
+                    // Measured: when the disconnect follows the fallback connect within half a second, the next 5 GHz
+                    // attempt fails almost every time. A couple of seconds on the 2.4 GHz link first avoids that.
+                    int wait = settleMs - (int)Math.Min(int.MaxValue, (DateTime.Now - linkUp).TotalMilliseconds);
+                    if (wait > 0) Thread.Sleep(wait);
+
                     // The explicit disconnect matters: without it Windows skips the BSS that just failed.
                     Wlan.Disconnect(c.Adapter);
                     connected = false;
                     Publish(Link.Low, Activity.Retrying, c.Ssid, "2.4 GHz", i, "");
-                    Thread.Sleep(PauseMs);
+                    Thread.Sleep(pauseMs);
 
                     DateTime t0 = DateTime.Now;
                     signalled = null; connectFailed = false; signal.Reset();
                     if (Wlan.Connect(c.Adapter, c.Profile) != 0) { Thread.Sleep(2000); Wlan.Connect(c.Adapter, c.Profile); }
                     connected = WaitConnected(t0, 20000);
                     if (!connected) break;
+                    linkUp = DateTime.Now;
 
-                    Thread.Sleep(1500);
+                    Thread.Sleep(VerifyMs);
                     RadioEvent last = DriverLog.Read(t0.AddSeconds(-1), ssid).LastOrDefault(x => x.IsJoin);
                     if (last != null && last.HighBand) { ok = true; endBand = BandName(last); break; }
                 }
@@ -272,7 +292,7 @@ namespace Reband
                     Wlan.Connect(c.Adapter, c.Profile);
                     connected = WaitConnected(t0, 25000);
                 }
-                ignoreUntil = DateTime.Now.AddMilliseconds(500);
+                ignoreUntil = DateTime.Now.AddMilliseconds(800);
                 busy = false;
             }
 

@@ -62,6 +62,20 @@ namespace Reband
             set { SetInt(KeyPath, "Recovered", value); }
         }
 
+        /// <summary>Timing values can be overridden per user in the registry (milliseconds, 300 to 15000).</summary>
+        public static int Tuning(string name, int def)
+        {
+            int v = GetInt(KeyPath, name, def);
+            return v < 300 || v > 15000 ? def : v;
+        }
+
+        /// <summary>Set when "Start with Windows" is done with a sign-in task instead of the Run key.</summary>
+        public static bool AutostartTask
+        {
+            get { return GetInt(KeyPath, "AutostartTask", 0) != 0; }
+            set { SetInt(KeyPath, "AutostartTask", value ? 1 : 0); }
+        }
+
         // Per-network back-off state, keyed by the hex of the SSID bytes.
         static string Net(string key) { return KeyPath + @"\Networks\" + key; }
 

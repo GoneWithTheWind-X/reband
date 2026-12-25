@@ -22,7 +22,7 @@ The full story, with the evidence and a way to check your own machine, is in **[
 
 ## What Reband does
 
-- It watches for Wi-Fi connects. After each one it reads the driver's own entries in the Windows event log.
+- It watches for every Wi-Fi link that comes up: new connects, and also the reconnect after sleep, hibernate or a fast-startup boot. After each one it reads the driver's own entries in the Windows event log.
 - It acts only when those entries show this exact sequence: join on 5 GHz (or 6 GHz), handshake dropped, connected on 2.4 GHz of the same network.
 - It then waits two seconds, disconnects, waits three seconds and connects again; up to four times, until the connection is on 5 GHz.
 - The tray icon blinks amber when a drop is detected, lights its arcs one after another while reconnecting, and turns green ("5 GHz") when you are back on 5 GHz. Grey means connected on 2.4 GHz or not connected.
@@ -37,7 +37,7 @@ In a test of 12 reconnects on the test laptop, one landed on 5 GHz at the first 
 
 <img src="assets/setup.png" width="430" alt="The Reband setup window">
 
-It installs for your user only, without administrator rights, into `%LOCALAPPDATA%\Programs\Reband`, adds a Start menu entry and (if you leave the box ticked) starts with Windows. The file is about 300 KB and needs nothing else: it uses the .NET Framework that is part of Windows 10 and 11.
+It installs for your user only, without administrator rights, into `%LOCALAPPDATA%\Programs\Reband`, adds a Start menu entry and (if you leave the box ticked) starts with Windows. It starts through a sign-in task, so it is running a second or two after you sign in; when it starts it also repairs a fallback that happened before it was running. The file is about 300 KB and needs nothing else: it uses the .NET Framework that is part of Windows 10 and 11.
 
 Windows may show a SmartScreen warning ("Windows protected your PC") because the file is not code-signed. Choose *More info* and *Run anyway*, or build it yourself (below) if you prefer not to trust a download.
 
@@ -58,7 +58,7 @@ Click the icon:
 | Repair dropped connections automatically | The main switch. Off: Reband only watches and shows the band |
 | Notifications | Off, only when a repair fails (default), or every repair |
 | Always show this icon in the taskbar | Keeps the icon out of the Windows 11 overflow flyout |
-| Start with Windows | Autostart for your user |
+| Start with Windows | Autostart for your user (a sign-in task; the Run key where a task cannot be created) |
 | Open log | `%LOCALAPPDATA%\Reband\reband.log`, one line per action |
 
 ## Limits and safeguards

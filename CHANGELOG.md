@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.1
+
+- Fixed: a fallback to 2.4 GHz after sleep, hibernate or a fast-startup boot was not repaired. Windows logs no "connected" event for a resumed connection; Reband now reacts to "security succeeded" (event 11005), which is logged for every link.
+- Fixed: a fallback that happened before Reband was started is now repaired when it starts, however long ago it happened.
+- "Start with Windows" uses a sign-in task, which starts the app right at sign-in instead of after Windows' delay for start-up programs.
+- Faster repair: about 5.5 seconds instead of 7.5.
+- The pauses can be tuned in the registry (`HKCU\Software\Reband`, `SettleMs` and `PauseMs`, in milliseconds).
+
 ## 0.1.0
 
 First release.

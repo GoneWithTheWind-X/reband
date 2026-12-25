@@ -72,7 +72,7 @@ A failed connect therefore looks like this in the log:
 1030  join   <2.4 GHz access point of the same network>
 ```
 
-Reband looks for exactly this sequence after each connect. Windows reports the connect itself in *Applications and Services Logs > Microsoft > Windows > WLAN-AutoConfig > Operational* as event 8001.
+Reband looks for exactly this sequence each time a link comes up. Windows reports that in *Applications and Services Logs > Microsoft > Windows > WLAN-AutoConfig > Operational*: event 8001 (connected) for a new connection, and event 11005 (security succeeded) for every link, including the reconnect after sleep, hibernate or a fast-startup boot and a roam between access points. Those resumed connections log no 8001, so Reband watches 11005.
 
 ## Check your own machine
 
@@ -93,7 +93,7 @@ It prints the number of dropped handshakes per day. If the command reports that 
 
 It cannot fix the handshake. It makes the failure cheap:
 
-1. After each Wi-Fi connect it reads the entries above.
+1. Each time a Wi-Fi link comes up, and once when it starts, it reads the entries above.
 2. If the sequence *5 GHz join, 13 / 104, 2.4 GHz join* is there, it stays on the 2.4 GHz link for two seconds, then disconnects, waits three seconds and connects again.
 3. It checks the driver's next join entry. On 5 GHz it stops; otherwise it repeats, up to four times.
 

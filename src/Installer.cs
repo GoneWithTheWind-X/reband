@@ -10,15 +10,20 @@ using Microsoft.Win32;
 
 namespace Reband
 {
-    /// <summary>"Start with Windows" through the per-user Run key.</summary>
+    /// <summary>
+    /// "Start with Windows". Preferred: a per-user task that runs at sign-in, because Windows starts those at once,
+    /// while programs in the Run key are held back for many seconds. Where the task cannot be created, the Run key.
+    /// </summary>
     static class Autostart
     {
         const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+        const string TaskName = AppInfo.Name;
 
         public static bool Enabled
         {
             get
             {
+                if (Settings.AutostartTask) return true;
                 try { using (RegistryKey k = Registry.CurrentUser.OpenSubKey(RunKey)) return k != null && k.GetValue(AppInfo.Name) != null; }
                 catch { return false; }
             }
@@ -26,15 +31,57 @@ namespace Reband
 
         public static void Set(bool on, string exe)
         {
+            bool task = on && CreateTask(exe);
+            if (!task) Schtasks("/Delete /TN \"" + TaskName + "\" /F");
+            Settings.AutostartTask = task;
             try
             {
                 using (RegistryKey k = Registry.CurrentUser.CreateSubKey(RunKey))
                 {
-                    if (on) k.SetValue(AppInfo.Name, "\"" + exe + "\" /tray");
+                    if (on && !task) k.SetValue(AppInfo.Name, "\"" + exe + "\" /tray");
                     else k.DeleteValue(AppInfo.Name, false);
                 }
             }
             catch { }
+        }
+
+        static bool CreateTask(string exe)
+        {
+            string file = Path.Combine(Path.GetTempPath(), "reband-task-" + Guid.NewGuid().ToString("N") + ".xml");
+            try
+            {
+                string sid = System.Security.Principal.WindowsIdentity.GetCurrent().User.Value;
+                string xml =
+                    "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\r\n" +
+                    "<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\r\n" +
+                    "  <RegistrationInfo><Description>Starts the Reband tray app at sign-in.</Description></RegistrationInfo>\r\n" +
+                    "  <Triggers><LogonTrigger><Enabled>true</Enabled><UserId>" + sid + "</UserId></LogonTrigger></Triggers>\r\n" +
+                    "  <Principals><Principal id=\"Author\"><UserId>" + sid + "</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>\r\n" +
+                    "  <Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>" +
+                    "<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><ExecutionTimeLimit>PT0S</ExecutionTimeLimit><Priority>4</Priority><Enabled>true</Enabled></Settings>\r\n" +
+                    "  <Actions Context=\"Author\"><Exec><Command>" + System.Security.SecurityElement.Escape(exe) + "</Command><Arguments>/tray</Arguments></Exec></Actions>\r\n" +
+                    "</Task>\r\n";
+                File.WriteAllText(file, xml, Encoding.Unicode);
+                return Schtasks("/Create /TN \"" + TaskName + "\" /XML \"" + file + "\" /F") == 0;
+            }
+            catch { return false; }
+            finally { try { File.Delete(file); } catch { } }
+        }
+
+        static int Schtasks(string arguments)
+        {
+            try
+            {
+                ProcessStartInfo psi = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "schtasks.exe"), arguments);
+                psi.CreateNoWindow = true;
+                psi.UseShellExecute = false;
+                using (Process p = Process.Start(psi))
+                {
+                    if (!p.WaitForExit(15000)) return -1;
+                    return p.ExitCode;
+                }
+            }
+            catch { return -1; }
         }
     }
 
