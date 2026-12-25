@@ -2,9 +2,13 @@
 
 # Reband
 
-**A tray app for Windows 11 that puts MediaTek MT7922 (AMD RZ616) Wi-Fi back on 5 GHz when the driver drops the connection handshake and Windows quietly falls back to 2.4 GHz.**
+On Windows 11, the ASUS Vivobook S M5606KA with the MediaTek Wi-Fi 6E MT7922 (MT7922A12L) (RZ616) 160MHz Wireless LAN Card has a handshake issue when connecting to 5 GHz access points. After it fails, Windows falls back to the 2.4 GHz band.
 
-If your laptop has this Wi-Fi card and your network uses one name for 2.4 GHz and 5 GHz, you may know the symptom: the connection is fast one day and slow the next, and turning Wi-Fi off and on "fixes" it, sometimes only after a few tries. Reband does that for you, only when it is needed, and shows you what is happening.
+After trying every driver I could find for this laptop and card (3.4.2.1304, 3.6.0.1441 and 3.7.0.1476), I decided to develop a small app that detects exactly this failure and repairs it. Reband reconnects the laptop until it is back on 5 GHz and shows what it is doing in the system tray: amber while it reconnects, green on 5 GHz, grey on 2.4 GHz or without a connection.
+
+Reband does not fix the driver; only MediaTek can do that. It turns a silent drop to 2.4 GHz into a few seconds of automatic reconnecting. The same check covers 6 GHz networks, which I could not test.
+
+If your laptop has this Wi-Fi card and your network uses one name for 2.4 GHz and 5 GHz, you may know the symptom: the connection is fast one day and slow the next, and turning Wi-Fi off and on brings the speed back, sometimes only after a few tries.
 
 ![The tray icon in its states](assets/frames/states.png)
 
