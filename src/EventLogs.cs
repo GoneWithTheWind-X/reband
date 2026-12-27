@@ -182,6 +182,34 @@ namespace Reband
             return null;
         }
 
+        /// <summary>The band name of the newest 5/6 GHz join the driver logged for this SSID since the given time, or "".</summary>
+        public static string HighBandJoinSince(byte[] ssid, DateTime since)
+        {
+            try
+            {
+                string xpath = "*[System[Provider[@Name='" + Provider + "'] and (EventID=" + Join + ") and TimeCreated[@SystemTime>='"
+                    + since.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fffZ") + "']]]";
+                EventLogQuery q = new EventLogQuery("System", PathType.LogName, xpath);
+                q.ReverseDirection = true;
+                using (EventLogReader reader = new EventLogReader(q))
+                {
+                    for (int i = 0; i < 4000; i++)
+                    {
+                        using (EventRecord r = reader.ReadEvent())
+                        {
+                            if (r == null) break;
+                            byte[] raw = Blob(r);
+                            if (raw == null) continue;
+                            RadioEvent e = new RadioEvent();
+                            if (ParseJoin(raw, ssid, e) && e.HighBand) return e.Band == 3 ? "6 GHz" : "5 GHz";
+                        }
+                    }
+                }
+            }
+            catch { }
+            return "";
+        }
+
         /// <summary>True when the driver logged the dropped-handshake signature for this BSSID.</summary>
         public static bool IsHandshakeDrop(RadioEvent e, byte[] bssid)
         {

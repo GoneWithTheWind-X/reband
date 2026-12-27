@@ -20,7 +20,7 @@ namespace Reband
         readonly Control ui = new Control();          // only used to get back onto the UI thread
         readonly Dictionary<string, Icon> frames;
         readonly ContextMenuStrip menu = new ContextMenuStrip();
-        ToolStripMenuItem miStatus, miNote, miStats, miRetry, miEnabled, miNotifyOff, miNotifyProblems, miNotifyAll, miAlwaysShow, miAutostart, miAbout;
+        ToolStripMenuItem miStatus, miNote, miStats, miRetry, miEnabled, miReturn, miNotifyOff, miNotifyProblems, miNotifyAll, miAlwaysShow, miAutostart, miAbout;
         Status status = new Status();
         double speed;                               // link speed in Mbit/s, 0 = unknown or no link
         int tick;
@@ -159,6 +159,11 @@ namespace Reband
                 Log.Write("Automatic retries switched " + (Settings.Enabled ? "on" : "off"));
                 Show();
             });
+            miReturn = new ToolStripMenuItem("Also return to 5 GHz after a roam to 2.4 GHz", null, delegate
+            {
+                Settings.ReturnToHighBand = !Settings.ReturnToHighBand;
+                Log.Write("Return to 5 GHz after a roam switched " + (Settings.ReturnToHighBand ? "on" : "off"));
+            });
             miNotifyOff = new ToolStripMenuItem("Off", null, delegate { Settings.Notify = 0; });
             miNotifyProblems = new ToolStripMenuItem("Only when a repair fails", null, delegate { Settings.Notify = 1; });
             miNotifyAll = new ToolStripMenuItem("Every repair", null, delegate { Settings.Notify = 2; });
@@ -180,7 +185,7 @@ namespace Reband
             menu.Items.AddRange(new ToolStripItem[]
             {
                 title, miStatus, miNote, miStats, new ToolStripSeparator(),
-                miRetry, miEnabled, notify, miAlwaysShow, miAutostart, new ToolStripSeparator(),
+                miRetry, miEnabled, miReturn, notify, miAlwaysShow, miAutostart, new ToolStripSeparator(),
                 log, miAbout, new ToolStripSeparator(), exit
             });
             menu.Opening += delegate { RefreshMenu(); };
@@ -205,6 +210,8 @@ namespace Reband
             miStats.Text = drops == 0 ? "No dropped 5 GHz handshakes seen yet" : "Repaired " + recovered + " of " + drops + " dropped connections";
             miRetry.Enabled = !engine.Busy && (status.Link == Link.Low || status.Link == Link.Unknown);
             miEnabled.Checked = Settings.Enabled;
+            miReturn.Checked = Settings.ReturnToHighBand;
+            miReturn.Enabled = Settings.Enabled;
             int n = Settings.Notify;
             miNotifyOff.Checked = n == 0; miNotifyProblems.Checked = n == 1; miNotifyAll.Checked = n >= 2;
             miAlwaysShow.Checked = Settings.AlwaysShow;

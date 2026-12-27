@@ -12,6 +12,7 @@ namespace Reband
 {
     enum Link { Unsupported, Disconnected, Unknown, Low, High }
     enum Activity { Idle, Drop, Retrying, Success, GaveUp }
+    enum SessionKind { Drop, Manual, Return }
 
     /// <summary>What the tray shows.</summary>
     class Status
@@ -37,6 +38,9 @@ namespace Reband
         const int FailSessionsBeforePause = 3;    // sessions in a row without success on one network ...
         const int PauseHours = 12;                // ... pause automatic retries there for this long
         const int MaxSessionsPer10Min = 6;
+        static readonly int[] ReturnBackoffMinutes = { 2, 5, 15, 30 };   // waits after tries that did not reach the high band
+        const double HeavyTrafficKbps = 600;      // do not interrupt a call, stream or download ...
+        const int HeavyTrafficMaxWaitMinutes = 5; // ... for longer than this
 
         public event Action<Status> Changed;
         public event Action<double> SpeedChanged;     // link speed in Mbit/s, 0 = no link
@@ -57,6 +61,14 @@ namespace Reband
         Timer watchdog;
         int ticks;
         double speed = -1;
+        string lowSsid = "";                         // the network we sit on at 2.4 GHz, for the return-to-5-GHz logic
+        int returnTries;
+        bool notInReach;                             // the last try found the faster band out of reach
+        DateTime nextReturn = DateTime.MaxValue;
+        long lastBytes = -1;
+        DateTime lastBytesAt;
+        double trafficKbps;
+        readonly Dictionary<string, string> highBandKnown = new Dictionary<string, string>();
         readonly Dictionary<string, string> profiles = new Dictionary<string, string>();
         Status current = new Status();
 
@@ -197,6 +209,88 @@ namespace Reband
                 }
             }
             SetSpeed(now);
+            MeasureTraffic(ad);
+            if (cur.Link == Link.Low && (cur.Activity == Activity.Idle || cur.Activity == Activity.GaveUp)) MaybeReturn(cur, ad);
+        }
+
+        // ---- going back to the high band after a roam (not a dropped handshake) ---------------------------------
+
+        void RememberHighBand(string ssid, string key, string band)
+        {
+            lock (highBandKnown) highBandKnown[ssid] = band;
+            Settings.SetHighBandSeen(key, band);
+            lowSsid = "";
+            returnTries = 0;
+            notInReach = false;
+            nextReturn = DateTime.MaxValue;
+        }
+
+        /// <summary>Called for every 2.4 GHz link we look at. A fresh stay on 2.4 GHz starts the clock for the first try.</summary>
+        void NoteLowBand(string ssid, DateTime since)
+        {
+            if (lowSsid == ssid) return;          // still the same stay (also after our own unsuccessful tries)
+            lowSsid = ssid;
+            returnTries = 0;
+            notInReach = false;
+            // On 2.4 GHz this long (and not after a dropped handshake) before the first try to go back.
+            nextReturn = since.AddMilliseconds(Settings.Tuning("ReturnDelayMs", 30000));
+        }
+
+        /// <summary>"5 GHz" or "6 GHz" when this card has joined the network on that band before, else the fallback text.</summary>
+        string HighBandOf(string ssid, string key, string fallback)
+        {
+            lock (highBandKnown)
+            {
+                string band;
+                if (highBandKnown.TryGetValue(ssid, out band)) return band.Length > 0 ? band : fallback;
+                DateTime seen = Settings.GetHighBandSeen(key, out band);
+                if (band.Length == 0 || (DateTime.Now - seen).TotalDays > 30)
+                    band = DriverLog.HighBandJoinSince(Encoding.UTF8.GetBytes(ssid), DateTime.Now.AddDays(-7));   // first run: ask the driver log
+                highBandKnown[ssid] = band;
+                return band.Length > 0 ? band : fallback;
+            }
+        }
+
+        void MeasureTraffic(NetworkInterface ad)
+        {
+            try
+            {
+                IPv4InterfaceStatistics st = ad.GetIPv4Statistics();
+                long bytes = st.BytesReceived + st.BytesSent;
+                DateTime at = DateTime.Now;
+                double seconds = (at - lastBytesAt).TotalSeconds;
+                trafficKbps = lastBytes >= 0 && seconds > 0.5 && bytes >= lastBytes ? (bytes - lastBytes) * 8 / 1000.0 / seconds : 0;
+                lastBytes = bytes;
+                lastBytesAt = at;
+            }
+            catch { trafficKbps = 0; }
+        }
+
+        void MaybeReturn(Status cur, NetworkInterface ad)
+        {
+            if (!Settings.Enabled || !Settings.ReturnToHighBand || DateTime.Now < nextReturn || cur.Ssid.Length == 0 || cur.Ssid != lowSsid) return;
+            byte[] ssid = Encoding.UTF8.GetBytes(cur.Ssid);
+            string key = Hex(ssid);
+            string band = HighBandOf(cur.Ssid, key, "");
+            if (band.Length == 0) { nextReturn = DateTime.MaxValue; return; }                   // no faster band known for this network
+            DateTime paused = Settings.GetPausedUntil(key);
+            if (DateTime.Now < paused) { nextReturn = paused; return; }
+            // Wait for a quiet moment, but not for ever; unless the faster band was out of reach at the last try:
+            // then a reconnect is likely to gain nothing, and it never interrupts a call, stream or download.
+            if (trafficKbps > HeavyTrafficKbps && (notInReach || (DateTime.Now - nextReturn).TotalMinutes < HeavyTrafficMaxWaitMinutes)) return;
+            lock (sessions)
+            {
+                sessions.RemoveAll(t => (DateTime.Now - t).TotalMinutes > 10);
+                if (sessions.Count >= MaxSessionsPer10Min) { nextReturn = sessions.Min().AddMinutes(10).AddSeconds(5); return; }
+            }
+            ConnEvent c = new ConnEvent();
+            c.Id = ConnEvent.LinkUp;
+            c.Time = DateTime.Now;
+            c.Ssid = cur.Ssid;
+            c.AdapterDescription = ad.Description;
+            c.Adapter = Wlan.GuidOf(ad);
+            c.Profile = ProfileOf(cur.Ssid);
+            RunSession(c, ssid, key, band, SessionKind.Return);
         }
 
         void SetSpeed(double mbps)
@@ -261,12 +355,19 @@ namespace Reband
             RadioEvent last = events.LastOrDefault(x => x.IsJoin);
             if (last == null) { Publish(Link.Unknown, Activity.Idle, c.Ssid, "", 0, "Connected; the driver log shows no band"); ReadSpeed(); return; }
             lastJoinHandled = last.Time;
-            if (last.HighBand) { Publish(Link.High, Activity.Idle, c.Ssid, BandName(last), 0, ""); ReadSpeed(); return; }
+            string key = Hex(ssid);
+            if (last.HighBand)
+            {
+                RememberHighBand(c.Ssid, key, BandName(last));
+                Publish(Link.High, Activity.Idle, c.Ssid, BandName(last), 0, "");
+                ReadSpeed();
+                return;
+            }
+            NoteLowBand(c.Ssid, last.Time);
 
-            RadioEvent dropped = FindDroppedJoin(events, last);
+            RadioEvent dropped = Settings.TestSkipDropRepair ? null : FindDroppedJoin(events, last);
             if (dropped == null) { Publish(Link.Low, Activity.Idle, c.Ssid, BandName(last), 0, ""); ReadSpeed(); return; }
 
-            string key = Hex(ssid);
             string band = BandName(dropped);
             if (!Settings.Enabled)
             {
@@ -292,7 +393,7 @@ namespace Reband
                 }
             }
             Settings.Drops = Settings.Drops + 1;
-            RunSession(c, ssid, key, band, true);
+            RunSession(c, ssid, key, band, SessionKind.Drop);
         }
 
         /// <summary>The high-band join whose handshake the driver dropped, if the sequence then ended on 2.4 GHz.</summary>
@@ -315,26 +416,29 @@ namespace Reband
             if (c.Adapter == Guid.Empty) c.Adapter = Wlan.GuidOf(ad);
             if (c.Profile.Length == 0) c.Profile = ProfileOf(c.Ssid);
             byte[] ssid = Encoding.UTF8.GetBytes(c.Ssid);
-            RunSession(c, ssid, Hex(ssid), "5 GHz", false);
+            RunSession(c, ssid, Hex(ssid), HighBandOf(c.Ssid, Hex(ssid), "5 GHz"), SessionKind.Manual);
         }
 
-        void RunSession(ConnEvent c, byte[] ssid, string key, string band, bool automatic)
+        void RunSession(ConnEvent c, byte[] ssid, string key, string band, SessionKind kind)
         {
             busy = true;
             lock (sessions) sessions.Add(DateTime.Now);
             Stopwatch sw = Stopwatch.StartNew();
-            bool ok = false, connected = true;
+            bool ok = false, connected = true, offered = true;
             int tries = 0;
             string endBand = band;
-            Log.Write(c.Ssid + ": " + (automatic ? band + " handshake was dropped by the driver, fell back to 2.4 GHz" : "manual retry") + " - reconnecting");
+            string why = kind == SessionKind.Drop ? band + " handshake was dropped by the driver, fell back to 2.4 GHz"
+                       : kind == SessionKind.Return ? "on 2.4 GHz although " + band + " is known here"
+                       : "manual retry";
+            Log.Write(c.Ssid + ": " + why + " - reconnecting");
             try
             {
                 int settleMs = Settings.Tuning("SettleMs", 2000), pauseMs = Settings.Tuning("PauseMs", 3000);
-                DateTime linkUp = automatic ? c.Time : DateTime.MinValue;     // when the 2.4 GHz link we are on came up
+                DateTime linkUp = kind == SessionKind.Drop ? c.Time : DateTime.MinValue;     // when the 2.4 GHz link we are on came up
                 for (int i = 1; i <= MaxTries && !stopping; i++)
                 {
                     tries = i;
-                    Publish(Link.Low, i == 1 && automatic ? Activity.Drop : Activity.Retrying, c.Ssid, "2.4 GHz", i, "");
+                    Publish(Link.Low, i == 1 && kind == SessionKind.Drop ? Activity.Drop : Activity.Retrying, c.Ssid, "2.4 GHz", i, "");
                     // Measured: when the disconnect follows the fallback connect within half a second, the next 5 GHz
                     // attempt fails almost every time. A couple of seconds on the 2.4 GHz link first avoids that.
                     int wait = settleMs - (int)Math.Min(int.MaxValue, (DateTime.Now - linkUp).TotalMilliseconds);
@@ -351,11 +455,20 @@ namespace Reband
                     if (Wlan.Connect(c.Adapter, c.Profile) != 0) { Thread.Sleep(2000); Wlan.Connect(c.Adapter, c.Profile); }
                     connected = WaitConnected(t0, 20000);
                     if (!connected) break;
-                    linkUp = DateTime.Now;
+                    // Count the settle time from when the link really came up (the event's own time stamp), not from when
+                    // we were told: the next disconnect has to come about two seconds after the link, not later.
+                    ConnEvent up = signalled;
+                    linkUp = up != null && up.Time >= t0.AddSeconds(-1) ? up.Time : DateTime.Now;
 
                     Thread.Sleep(VerifyMs);
-                    RadioEvent last = DriverLog.Read(t0.AddSeconds(-1), ssid).LastOrDefault(x => x.IsJoin);
+                    List<RadioEvent> seen = DriverLog.Read(t0.AddSeconds(-1), ssid);
+                    List<RadioEvent> joins = seen.Where(x => x.IsJoin).ToList();
+                    RadioEvent last = joins.LastOrDefault();
                     if (last != null && last.HighBand) { ok = true; endBand = BandName(last); break; }
+                    // A real try at the faster band shows as a join whose handshake was dropped. If there was none, the band
+                    // is not in reach now (a join that another mesh node refuses at once does not count): more tries will not help.
+                    bool tried = joins.Any(j => j.HighBand && seen.Any(e => !e.IsJoin && e.Time >= j.Time && DriverLog.IsHandshakeDrop(e, j.Bssid)));
+                    if (!tried) { offered = false; break; }
                 }
             }
             finally
@@ -377,16 +490,26 @@ namespace Reband
             string n = tries + (tries == 1 ? " reconnect" : " reconnects");
             if (ok)
             {
-                if (automatic) Settings.Recovered = Settings.Recovered + 1;
+                if (kind == SessionKind.Drop) Settings.Recovered = Settings.Recovered + 1;
                 Settings.SetFailStreak(key, 0);
+                RememberHighBand(c.Ssid, key, endBand);
                 Log.Write(c.Ssid + ": on " + endBand + " after " + n + ", " + secs);
                 Publish(Link.High, Activity.Success, c.Ssid, endBand, tries, "Back on " + endBand + " after " + n + " (" + secs + ")");
             }
             else
             {
-                Log.Write(c.Ssid + ": still not on " + band + " after " + n + ", " + secs + " (connected: " + connected + ") - leaving it");
-                string note = "Still on 2.4 GHz after " + n;
-                if (automatic)
+                // Try again later, with growing pauses, for as long as we stay on 2.4 GHz of this network.
+                int minutes = ReturnBackoffMinutes[Math.Min(returnTries, ReturnBackoffMinutes.Length - 1)];
+                returnTries++;
+                notInReach = !offered;
+                lowSsid = c.Ssid;
+                nextReturn = DateTime.Now.AddMinutes(minutes);
+                string next = Settings.ReturnToHighBand ? "; next try at " + nextReturn.ToString("HH:mm") : "";
+
+                string result = offered ? "still not on " + band + " after " + n : band + " was not in reach (Windows did not try it)";
+                Log.Write(c.Ssid + ": " + result + ", " + secs + " (connected: " + connected + ")" + next);
+                string note = (offered ? "Still on 2.4 GHz after " + n : band + " is not in reach at the moment") + next;
+                if (kind == SessionKind.Drop && offered)
                 {
                     int streak = Settings.GetFailStreak(key) + 1;
                     if (streak >= FailSessionsBeforePause)
@@ -394,11 +517,13 @@ namespace Reband
                         Settings.SetPausedUntil(key, DateTime.Now.AddHours(PauseHours));
                         streak = 0;
                         Log.Write(c.Ssid + ": " + FailSessionsBeforePause + " sessions in a row without success, pausing retries for this network for " + PauseHours + " h");
-                        note += "; retries paused here for " + PauseHours + " h";
+                        note = "Still on 2.4 GHz after " + n + "; retries paused here for " + PauseHours + " h";
                     }
                     Settings.SetFailStreak(key, streak);
                 }
-                Publish(connected ? Link.Low : Link.Disconnected, Activity.GaveUp, c.Ssid, connected ? "2.4 GHz" : "", tries, note);
+                // Only a failed repair of a dropped handshake, or a failed manual retry, is worth a notification.
+                Activity end = kind == SessionKind.Return || !offered ? Activity.Idle : Activity.GaveUp;
+                Publish(connected ? Link.Low : Link.Disconnected, end, c.Ssid, connected ? "2.4 GHz" : "", tries, note);
             }
             ReadSpeed();
         }

@@ -57,11 +57,26 @@ The handshake messages were read with a Windows trace (`netsh trace start scenar
 
 One caveat: these tests reconnect every few seconds. How often the failure occurs after a real sleep or boot was not measured separately.
 
+The driver's own log gives the larger picture. Over three days of tests and normal use it holds 413 handshake attempts on 5 GHz; 226 of them (55 %) were dropped. After a link on 2.4 GHz the next 5 GHz handshake was dropped in 95 of 210 cases, after a link on 5 GHz in 131 of 203.
+
+### 6 GHz, and networks without a 2.4 GHz band
+
+The same access points also offer 6 GHz. Driver 3.6.0.1441:
+
+| Setup | Result |
+|---|---|
+| 6 GHz under a name of its own (WPA3) | 3 of 8 connects came up within 45 seconds, 2 of them at the first handshake; 48 dropped handshakes in all |
+| One name for 2.4, 5 and 6 GHz, adapter prefers 5 GHz | Windows tried 5 GHz in 10 of 10 connects, never 6 GHz |
+| The same, adapter set to *Prefer 6GHz band* | Again 5 GHz in 10 of 10, never 6 GHz |
+| Adapter limited to 5 GHz (no fallback possible) | 7 of 8 connects came up, 1 at the first handshake; 36 dropped handshakes; 0.2 to 15.5 seconds to connect; once Windows gave up after 36 seconds |
+
+So the fallback to 2.4 GHz is the mild form of the bug. Where a network name has only one band, Windows repeats the failing attempt every few seconds, and the same fault shows as a slow or failed connect. On 6 GHz the link speed was 2402 Mbit/s, the same as on 5 GHz at 160 MHz.
+
 ## What the driver writes to the event log
 
 The MediaTek driver logs to the Windows **System** log under the source `mtkwlex`. Two entries matter. Their binary layout is not documented; this is what was observed in drivers 3.4.2 to 3.7.0:
 
-- **Event 1030**, a join attempt. It contains the access point's address (6 bytes), a band byte (1 = 2.4 GHz, 2 = 5 GHz), a channel byte, and the network name.
+- **Event 1030**, a join attempt. It contains the access point's address (6 bytes), a band byte (1 = 2.4 GHz, 2 = 5 GHz, 3 = 6 GHz), a channel byte, and the network name.
 - **Event 1033**, a link that ended. It contains the access point's address followed by two 32-bit numbers. `7 / 111` is an ordinary disconnect. **`13 / 104` is the dropped handshake** (13 is Windows' code for "the access point deauthenticated us").
 
 A failed connect therefore looks like this in the log:
@@ -96,8 +111,9 @@ It cannot fix the handshake. It makes the failure cheap:
 1. Each time a Wi-Fi link comes up, and once when it starts, it reads the entries above.
 2. If the sequence *5 GHz join, 13 / 104, 2.4 GHz join* is there, it stays on the 2.4 GHz link for two seconds, then disconnects, waits three seconds and connects again.
 3. It checks the driver's next join entry. On 5 GHz it stops; otherwise it repeats, up to four times.
+4. A link on 2.4 GHz without a dropped handshake (a roam, or an access point that restarted) gets one reconnect after 30 seconds, if the driver log or Reband's own record shows that this card has used 5 GHz of that network before. When the driver logs no 5 GHz attempt during that reconnect, 5 GHz is out of reach: Reband stops and tries again after 2, 5, 15 and then every 30 minutes.
 
-The two seconds matter. When the disconnect followed the fallback connect within half a second, the next 5 GHz attempt failed 13 times out of 13. With two seconds on the 2.4 GHz link first, 8 of 11 repairs succeeded with the first reconnect. Why the chip needs that pause is not known; it fits the picture of a timing fault inside the driver.
+The two seconds matter. When the disconnect followed the fallback connect within half a second, the next 5 GHz attempt failed 13 times out of 13. With two seconds on the 2.4 GHz link first, 8 of 11 repairs succeeded with the first reconnect. Why the chip needs that pause is not known; it fits the picture of a timing fault inside the driver. The driver log agrees: when the 2.4 GHz link was ended less than 1.5 seconds after it came up, the next 5 GHz handshake was dropped in 18 of 20 cases.
 
 ## If you want a real fix
 

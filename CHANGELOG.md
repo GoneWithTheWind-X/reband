@@ -5,6 +5,10 @@
 - The tooltip and the menu show the current link speed.
 - Band and speed are re-checked every few seconds, so the display follows link changes that Windows does not announce. A fallback noticed this way is repaired too.
 - Fixed: a second link change within three seconds of the first was ignored.
+- New: Reband also returns to 5 GHz when the laptop sits on 2.4 GHz without a dropped handshake (after a roam, or when an access point restarted). It reconnects once after 30 seconds; if 5 GHz is out of reach it tries again after 2, 5, 15 and then every 30 minutes, and it waits for a quiet moment while a call, stream or download is running (at the first try for five minutes at most). Menu: *Also return to 5 GHz after a roam to 2.4 GHz*.
+- After a repair that did not work, Reband tries again later instead of staying on 2.4 GHz until the next connect.
+- The second and later reconnects of a repair now wait the same two seconds on the 2.4 GHz link as the first one; they waited about half a second longer.
+- 6 GHz tested: the driver reports it as band 3 and drops its handshakes in the same way. The tooltip and the menu show "6 GHz". See the README for what was measured.
 
 ## 0.1.1
 

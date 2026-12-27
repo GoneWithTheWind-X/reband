@@ -50,6 +50,13 @@ namespace Reband
             set { SetInt(KeyPath, "AlwaysShow", value ? 1 : 0); }
         }
 
+        /// <summary>Also go back to 5 GHz when the laptop ended on 2.4 GHz for another reason than a dropped handshake.</summary>
+        public static bool ReturnToHighBand
+        {
+            get { return GetInt(KeyPath, "ReturnToHighBand", 1) != 0; }
+            set { SetInt(KeyPath, "ReturnToHighBand", value ? 1 : 0); }
+        }
+
         public static int Drops
         {
             get { return GetInt(KeyPath, "Drops", 0); }
@@ -62,15 +69,18 @@ namespace Reband
             set { SetInt(KeyPath, "Recovered", value); }
         }
 
-        /// <summary>Timing values can be overridden per user in the registry (milliseconds, 300 to 15000).</summary>
+        /// <summary>Timing values can be overridden per user in the registry (milliseconds, 300 to 600000).</summary>
         public static int Tuning(string name, int def)
         {
             int v = GetInt(KeyPath, name, def);
-            return v < 300 || v > 15000 ? def : v;
+            return v < 300 || v > 600000 ? def : v;
         }
 
         /// <summary>For testing the periodic re-check: when set to 1 in the registry, Windows' link events are ignored.</summary>
         public static bool TestIgnoreEvents { get { return GetInt(KeyPath, "TestIgnoreEvents", 0) != 0; } }
+
+        /// <summary>For testing the return-to-5-GHz logic: when set to 1, a dropped handshake is treated like an ordinary roam.</summary>
+        public static bool TestSkipDropRepair { get { return GetInt(KeyPath, "TestSkipDropRepair", 0) != 0; } }
 
         /// <summary>Set when "Start with Windows" is done with a sign-in task instead of the Run key.</summary>
         public static bool AutostartTask
@@ -103,6 +113,37 @@ namespace Reband
         public static void SetPausedUntil(string key, DateTime until)
         {
             try { using (RegistryKey k = Registry.CurrentUser.CreateSubKey(Net(key))) k.SetValue("PausedUntil", until.ToString("o", CultureInfo.InvariantCulture)); }
+            catch { }
+        }
+
+        /// <summary>When this network was last seen on 5 or 6 GHz, and which of the two ("5 GHz", "6 GHz").</summary>
+        public static DateTime GetHighBandSeen(string key, out string band)
+        {
+            band = "";
+            try
+            {
+                using (RegistryKey k = Registry.CurrentUser.OpenSubKey(Net(key)))
+                {
+                    if (k == null) return DateTime.MinValue;
+                    band = k.GetValue("HighBand") as string ?? "";
+                    string s = k.GetValue("HighBandSeen") as string;
+                    DateTime d;
+                    return s != null && DateTime.TryParse(s, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out d) ? d : DateTime.MinValue;
+                }
+            }
+            catch { return DateTime.MinValue; }
+        }
+
+        public static void SetHighBandSeen(string key, string band)
+        {
+            try
+            {
+                using (RegistryKey k = Registry.CurrentUser.CreateSubKey(Net(key)))
+                {
+                    k.SetValue("HighBand", band);
+                    k.SetValue("HighBandSeen", DateTime.Now.ToString("o", CultureInfo.InvariantCulture));
+                }
+            }
             catch { }
         }
 

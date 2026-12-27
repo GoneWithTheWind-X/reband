@@ -6,7 +6,7 @@ On Windows 11, the ASUS Vivobook S M5606KA with the MediaTek Wi-Fi 6E MT7922 (MT
 
 After trying every driver I could find for this laptop and card (3.4.2.1304, 3.6.0.1441 and 3.7.0.1476), I decided to develop a small app that detects exactly this failure and repairs it. Reband reconnects the laptop until it is back on 5 GHz and shows what it is doing in the system tray: amber while it reconnects, green on 5 GHz, grey on 2.4 GHz or without a connection.
 
-Reband does not fix the driver; only MediaTek can do that. It turns a silent drop to 2.4 GHz into a few seconds of automatic reconnecting. The same check covers 6 GHz networks, which I could not test.
+Reband does not fix the driver; only MediaTek can do that. It turns a silent drop to 2.4 GHz into a few seconds of automatic reconnecting. The driver fails in the same way on 6 GHz; what that means is described under [6 GHz and networks with one band](#6-ghz-and-networks-with-one-band).
 
 If your laptop has this Wi-Fi card and your network uses one name for 2.4 GHz and 5 GHz, you may know the symptom: the connection is fast one day and slow the next, and turning Wi-Fi off and on brings the speed back, sometimes only after a few tries.
 
@@ -25,6 +25,7 @@ The full story, with the evidence and a way to check your own machine, is in **[
 - It watches for every Wi-Fi link that comes up: new connects, and also the reconnect after sleep, hibernate or a fast-startup boot. After each one it reads the driver's own entries in the Windows event log.
 - It acts only when those entries show this exact sequence: join on 5 GHz (or 6 GHz), handshake dropped, connected on 2.4 GHz of the same network.
 - It then waits two seconds, disconnects, waits three seconds and connects again; up to four times, until the connection is on 5 GHz.
+- It also brings the laptop back when it sits on 2.4 GHz for another reason: a roam at the edge of the 5 GHz range, or an access point that restarted. If the laptop has used 5 GHz of this network before, Reband reconnects once after 30 seconds on 2.4 GHz. If 5 GHz turns out to be out of reach, it tries again after 2, 5, 15 and then every 30 minutes. While a call, a stream or a download is running it waits for a quiet moment, at the first try for five minutes at most.
 - The tray icon blinks amber when a drop is detected, lights its arcs one after another while reconnecting, and turns green ("5 GHz") when you are back on 5 GHz. Grey means connected on 2.4 GHz or not connected.
 - In every other situation it does nothing: networks that only have 2.4 GHz, connects where Windows itself chose 2.4 GHz, adapters from other vendors.
 
@@ -56,6 +57,7 @@ Click the icon:
 | Status lines | Network, band and current link speed, the result of the last repair, and how many drops were repaired so far |
 | Retry 5 GHz now | One reconnect session on request, whatever the log says |
 | Repair dropped connections automatically | The main switch. Off: Reband only watches and shows the band |
+| Also return to 5 GHz after a roam to 2.4 GHz | On (default): Reband also reconnects when the laptop sits on 2.4 GHz of a network where it has used 5 GHz before. Off: it acts only on dropped handshakes |
 | Notifications | Off, only when a repair fails (default), or every repair |
 | Always show this icon in the taskbar | Keeps the icon out of the Windows 11 overflow flyout |
 | Start with Windows | Autostart for your user (a sign-in task; the Run key where a task cannot be created) |
@@ -65,12 +67,23 @@ Click the icon:
 
 - **It is a workaround.** The real fix has to come from MediaTek. Reband makes the failure cost a few seconds instead of leaving you on 2.4 GHz.
 - **Each reconnect interrupts Wi-Fi for about five seconds.** That happens right after a connect that already failed, typically after waking the laptop.
-- **At most four reconnects per connect.** If a network fails three sessions in a row, Reband leaves that network alone for twelve hours. It also stops after six sessions in ten minutes.
+- **At most four reconnects per connect.** After a repair that did not work, Reband tries again later (after 2, 5, 15 and then every 30 minutes). If a network fails three repairs in a row, Reband leaves that network alone for twelve hours. It also stops after six sessions in ten minutes.
+- **The return to 5 GHz costs one reconnect**, about five seconds without Wi-Fi, also when it shows that 5 GHz is out of reach. Reband cannot look first: listing the access points in range needs the Windows location permission, which it does not ask for. So a call that started on 2.4 GHz can be interrupted once, five minutes in. If that try shows that 5 GHz is out of reach, the later tries wait for a quiet moment, however long the call or download lasts.
 - **Where the display comes from.** The band is what the driver logged when it joined the access point; Reband re-reads it every few seconds, so it also follows link changes that Windows does not announce. The link speed (also in the icon's tooltip) is read live from Windows. If the driver's entries cannot be read, the tooltip says "band unknown" instead of guessing.
 - **It depends on the driver's log format.** The entries it reads are not documented by MediaTek. If a driver update changes them, Reband stays idle; it cannot misfire on entries it does not recognise.
 - **Tested on one machine and one card** (see *Tested hardware* below). Other cards that use the same MediaTek driver (MT7921 / RZ608, MT7902, MT7920) may behave the same; that is untested. The setup window tells you which card your computer has. Reports are welcome.
-- **The green icon says "5 GHz"** also when the connection is on 6 GHz.
+- **The green icon says "5 GHz"** also when the connection is on 6 GHz. The tooltip and the menu name the real band.
 - **Privacy.** Reband makes no network connections of its own and collects nothing. It reads two Windows event logs, calls the Windows Wi-Fi API to disconnect and connect, and writes its settings under `HKCU\Software\Reband` and a small log file. Network names appear in that local log.
+
+## 6 GHz and networks with one band
+
+Reband repairs the case in which Windows falls back to 2.4 GHz of the same network. Three other cases were tested on the test laptop:
+
+- **6 GHz under a name of its own.** The driver drops the handshake there too, and there is nothing to fall back to. Of 8 connects, 3 came up within 45 seconds; in the other 5, Windows repeated the attempt nine or ten times without success. The link speed was the same as on 5 GHz (2402 Mbit/s), because the card uses 160 MHz channels on both bands.
+- **One name for 2.4, 5 and 6 GHz.** In 20 connects Windows never tried 6 GHz, also with the adapter set to *Prefer 6GHz band*. It went to 5 GHz, and Reband worked as described above.
+- **5 GHz only** (the adapter limited to 5 GHz, which is like a network with a separate 5 GHz name). 7 of 8 connects came up, but only one at the first handshake. Connecting took up to 15 seconds, and once Windows gave up after 36 seconds.
+
+Reband does not act in the first and the third case; it shows "not connected" until Windows gets through. With this card, a network name that includes 2.4 GHz is the better choice: the connection comes up at once and Reband moves it to 5 GHz.
 
 ## Tested hardware
 
@@ -84,7 +97,7 @@ Reband was written and tested on this combination:
 | PCI ID | 14C3:0616 |
 | Drivers | 3.4.2.1304, 3.6.0.1441 and 3.7.0.1476 all show the bug. Reband was tested with 3.6.0.1441 |
 | System | Windows 11 |
-| Access points | Two TP-Link Archer BE550 (Wi-Fi 7) in a mesh, one network name for 2.4 and 5 GHz |
+| Access points | Two TP-Link Archer BE550 (Wi-Fi 7) in a mesh, one network name for 2.4 and 5 GHz. For the 6 GHz tests: 6 GHz under a name of its own, and under the common name |
 
 <img src="docs/laptop-label.jpg" width="720" alt="Label on the underside of the test laptop: ASUS M5606K, contains MT7922A12L">
 
@@ -114,6 +127,15 @@ Reband.exe /tray              run the tray app from where the file is
 Reband.exe /install           install without asking   [/noautostart] [/nolaunch]
 Reband.exe /uninstall         remove everything        [/quiet]
 ```
+
+Values under `HKCU\Software\Reband` for tuning and testing (DWORD; Reband reads them while it runs):
+
+| Value | Meaning |
+|---|---|
+| `SettleMs`, `PauseMs` | Time on the 2.4 GHz link before the disconnect (default 2000), and between disconnect and connect (default 3000), in milliseconds |
+| `ReturnDelayMs` | Time on 2.4 GHz before the first try to return to 5 GHz (default 30000) |
+| `TestIgnoreEvents` = 1 | Test only: ignore Windows' link events, so that only the periodic check notices a change |
+| `TestSkipDropRepair` = 1 | Test only: treat a dropped handshake like a roam, which exercises the return to 5 GHz |
 
 ## How the code is laid out
 
