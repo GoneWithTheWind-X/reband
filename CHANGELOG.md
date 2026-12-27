@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.2
+
+- The tooltip and the menu show the current link speed.
+- Band and speed are re-checked every few seconds, so the display follows link changes that Windows does not announce. A fallback noticed this way is repaired too.
+- Fixed: a second link change within three seconds of the first was ignored.
+
 ## 0.1.1
 
 - Fixed: a fallback to 2.4 GHz after sleep, hibernate or a fast-startup boot was not repaired. Windows logs no "connected" event for a resumed connection; Reband now reacts to "security succeeded" (event 11005), which is logged for every link.

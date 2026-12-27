@@ -22,6 +22,7 @@ namespace Reband
         readonly ContextMenuStrip menu = new ContextMenuStrip();
         ToolStripMenuItem miStatus, miNote, miStats, miRetry, miEnabled, miNotifyOff, miNotifyProblems, miNotifyAll, miAlwaysShow, miAutostart, miAbout;
         Status status = new Status();
+        double speed;                               // link speed in Mbit/s, 0 = unknown or no link
         int tick;
         EventWaitHandle exitSignal;
 
@@ -41,6 +42,7 @@ namespace Reband
             animation.Tick += OnTick;
 
             engine.Changed += delegate(Status s) { try { ui.BeginInvoke((Action)delegate { OnStatus(s); }); } catch { } };
+            engine.SpeedChanged += delegate(double v) { try { ui.BeginInvoke((Action)delegate { speed = v; Show(); }); } catch { } };
             engine.Start();
 
             ListenForExit();
@@ -83,6 +85,12 @@ namespace Reband
         {
             icon.Icon = frames[FrameName()];
             string tip = Tooltip();
+            if (tip.Length > 63 && status.Ssid.Length > 8)
+            {
+                // Windows allows 63 characters: shorten the network name, keep band and speed.
+                string shortName = status.Ssid.Substring(0, Math.Max(6, status.Ssid.Length - (tip.Length - 62))) + "\u2026";
+                tip = tip.Replace(status.Ssid, shortName);
+            }
             icon.Text = tip.Length > 63 ? tip.Substring(0, 62) + "\u2026" : tip;
         }
 
@@ -123,8 +131,16 @@ namespace Reband
                 case Link.Unsupported: return "no supported MediaTek adapter";
                 case Link.Disconnected: return "not connected";
                 case Link.Unknown: return status.Ssid.Length > 0 ? status.Ssid + ", band unknown" : "connected, band unknown";
-                default: return status.Ssid + " on " + status.Band;
+                default: return status.Ssid + " on " + status.Band + (speed > 0 ? ", " + SpeedText(speed) : "");
             }
+        }
+
+        /// <summary>"2402 Mbps", "286.8 Mbps".</summary>
+        static string SpeedText(double mbps)
+        {
+            double rounded = Math.Round(mbps, 1);
+            bool whole = Math.Abs(rounded - Math.Round(rounded)) < 0.05;
+            return rounded.ToString(whole ? "0" : "0.0", System.Globalization.CultureInfo.InvariantCulture) + " Mbps";
         }
 
         // ---- menu --------------------------------------------------------------------------------------------

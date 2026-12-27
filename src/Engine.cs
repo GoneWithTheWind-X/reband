@@ -39,6 +39,7 @@ namespace Reband
         const int MaxSessionsPer10Min = 6;
 
         public event Action<Status> Changed;
+        public event Action<double> SpeedChanged;     // link speed in Mbit/s, 0 = no link
 
         readonly BlockingCollection<ConnEvent> queue = new BlockingCollection<ConnEvent>();
         readonly AutoResetEvent signal = new AutoResetEvent(false);
@@ -51,6 +52,11 @@ namespace Reband
         DateTime ignoreUntil = DateTime.MinValue;   // connect events up to here were caused by our own session
         ConnEvent lastConn;
         DateTime lastEvaluated = DateTime.MinValue;
+        int lastEvaluatedId;
+        DateTime lastJoinHandled = DateTime.MinValue;   // the driver join our current picture is based on
+        Timer watchdog;
+        int ticks;
+        double speed = -1;
         readonly Dictionary<string, string> profiles = new Dictionary<string, string>();
         Status current = new Status();
 
@@ -66,6 +72,14 @@ namespace Reband
             ConnEvent init = new ConnEvent();
             init.Id = ConnEvent.Startup;
             queue.Add(init);
+            // Every few seconds: refresh the link speed and make sure no link change was missed.
+            watchdog = new Timer(delegate
+            {
+                if (busy || stopping || queue.Count > 0) return;
+                ConnEvent t = new ConnEvent();
+                t.Id = ConnEvent.Tick;
+                try { queue.Add(t); } catch { }
+            }, null, 2500, 5000);
             try
             {
                 watcher = new EventLogWatcher(new EventLogQuery(WlanLog.Channel, PathType.LogName, WlanLog.Query));
@@ -110,6 +124,7 @@ namespace Reband
                 else if (c.Id == ConnEvent.ConnectFailed) { connectFailed = true; signal.Set(); }
                 return;
             }
+            if (Settings.TestIgnoreEvents) return;
             queue.Add(c);
         }
 
@@ -127,14 +142,74 @@ namespace Reband
         {
             if (c.Id == ConnEvent.Startup) { Startup(); return; }
             if (c.Id == ConnEvent.ManualRetry) { Manual(); return; }
+            if (c.Id == ConnEvent.Tick) { Tick(); return; }
             if (c.Time <= ignoreUntil) return;
             if (c.Id == ConnEvent.Disconnected) { Publish(Link.Disconnected, Activity.Idle, "", "", 0, ""); return; }
             if (c.Id == ConnEvent.Connected && c.Profile.Length > 0) lock (profiles) profiles[c.Ssid] = c.Profile;
             if (c.Id != ConnEvent.Connected && c.Id != ConnEvent.LinkUp) return;
-            // A new connection logs 11005 and, a moment later, 8001: look at it once.
-            if (Math.Abs((c.Time - lastEvaluated).TotalSeconds) < 3) return;
+            // A new connection logs 11005 and, a moment later, 8001 for the same link: look at that pair once.
+            // Every 11005 is a link of its own (a roam can follow a connect within a second) and is always looked at.
+            if (c.Id == ConnEvent.Connected && lastEvaluatedId == ConnEvent.LinkUp && Math.Abs((c.Time - lastEvaluated).TotalSeconds) < 3) return;
             lastEvaluated = c.Time;
+            lastEvaluatedId = c.Id;
             Evaluate(c);
+        }
+
+        /// <summary>
+        /// Safety net and speed display. The picture normally changes on Windows' link events; this notices a link
+        /// that changed without one (the driver logged a newer join than the one we looked at) and reads the speed.
+        /// </summary>
+        void Tick()
+        {
+            Status cur = Current;
+            if (cur.Link == Link.Unsupported) return;
+            NetworkInterface ad = Wlan.FindAdapter(lastConn == null ? null : lastConn.AdapterDescription);
+            bool up = ad != null && ad.OperationalStatus == OperationalStatus.Up;
+            double now = Wlan.SpeedMbps(ad);
+            if (!up)
+            {
+                if (cur.Link != Link.Disconnected) Publish(Link.Disconnected, Activity.Idle, "", "", 0, "");
+                SetSpeed(0);
+                return;
+            }
+
+            // A 2.4 GHz link of this card cannot be faster than about 574 Mbit/s: a higher speed means the band we show is stale.
+            bool suspicious = cur.Link == Link.Disconnected || cur.Link == Link.Unknown || (cur.Link == Link.Low && now > 650);
+            if (suspicious || ++ticks % 3 == 0)
+            {
+                string ssid = cur.Ssid.Length > 0 ? cur.Ssid : lastConn != null ? lastConn.Ssid : "";
+                if (ssid.Length == 0)
+                {
+                    ConnEvent latest = WlanLog.Latest();
+                    if (latest != null && latest.Id != ConnEvent.Disconnected) ssid = latest.Ssid;
+                }
+                RadioEvent join = ssid.Length > 0 ? DriverLog.LastJoin(Encoding.UTF8.GetBytes(ssid)) : null;
+                if (join != null && join.Time > lastJoinHandled.AddSeconds(1) && (DateTime.Now - join.Time).TotalSeconds > 4)
+                {
+                    ConnEvent c = new ConnEvent();
+                    c.Id = ConnEvent.LinkUp;
+                    c.Time = join.Time;
+                    c.Ssid = ssid;
+                    c.AdapterDescription = ad.Description;
+                    c.Adapter = Wlan.GuidOf(ad);
+                    Evaluate(c);
+                    return;
+                }
+            }
+            SetSpeed(now);
+        }
+
+        void SetSpeed(double mbps)
+        {
+            if (Math.Abs(mbps - speed) < 0.05) return;
+            speed = mbps;
+            Action<double> h = SpeedChanged;
+            if (h != null) { try { h(mbps); } catch { } }
+        }
+
+        void ReadSpeed()
+        {
+            SetSpeed(Wlan.SpeedMbps(Wlan.FindAdapter(lastConn == null ? null : lastConn.AdapterDescription)));
         }
 
         string ProfileOf(string ssid)
@@ -184,11 +259,12 @@ namespace Reband
             byte[] ssid = Encoding.UTF8.GetBytes(c.Ssid);
             List<RadioEvent> events = DriverLog.Read(c.Time.AddSeconds(-25), ssid);
             RadioEvent last = events.LastOrDefault(x => x.IsJoin);
-            if (last == null) { Publish(Link.Unknown, Activity.Idle, c.Ssid, "", 0, "Connected; the driver log shows no band"); return; }
-            if (last.HighBand) { Publish(Link.High, Activity.Idle, c.Ssid, BandName(last), 0, ""); return; }
+            if (last == null) { Publish(Link.Unknown, Activity.Idle, c.Ssid, "", 0, "Connected; the driver log shows no band"); ReadSpeed(); return; }
+            lastJoinHandled = last.Time;
+            if (last.HighBand) { Publish(Link.High, Activity.Idle, c.Ssid, BandName(last), 0, ""); ReadSpeed(); return; }
 
             RadioEvent dropped = FindDroppedJoin(events, last);
-            if (dropped == null) { Publish(Link.Low, Activity.Idle, c.Ssid, BandName(last), 0, ""); return; }
+            if (dropped == null) { Publish(Link.Low, Activity.Idle, c.Ssid, BandName(last), 0, ""); ReadSpeed(); return; }
 
             string key = Hex(ssid);
             string band = BandName(dropped);
@@ -293,6 +369,7 @@ namespace Reband
                     connected = WaitConnected(t0, 25000);
                 }
                 ignoreUntil = DateTime.Now.AddMilliseconds(800);
+                lastJoinHandled = DateTime.Now;      // every join up to here was ours
                 busy = false;
             }
 
@@ -323,6 +400,7 @@ namespace Reband
                 }
                 Publish(connected ? Link.Low : Link.Disconnected, Activity.GaveUp, c.Ssid, connected ? "2.4 GHz" : "", tries, note);
             }
+            ReadSpeed();
         }
 
         bool WaitConnected(DateTime t0, int timeoutMs)
@@ -368,6 +446,7 @@ namespace Reband
         public void Dispose()
         {
             stopping = true;
+            try { if (watchdog != null) watchdog.Dispose(); } catch { }
             try { if (watcher != null) { watcher.Enabled = false; watcher.Dispose(); } } catch { }
             // If a session is between disconnect and connect, let it finish so the laptop is not left offline.
             Stopwatch sw = Stopwatch.StartNew();

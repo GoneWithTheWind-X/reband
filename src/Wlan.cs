@@ -125,6 +125,18 @@ namespace Reband
             return c;
         }
 
+        /// <summary>The adapter's current link speed in Mbit/s (0 when there is no link). Needs no special permission.</summary>
+        public static double SpeedMbps(NetworkInterface n)
+        {
+            try
+            {
+                if (n == null || n.OperationalStatus != OperationalStatus.Up) return 0;
+                long bits = n.Speed;
+                return bits > 0 ? bits / 1000000.0 : 0;
+            }
+            catch { return 0; }
+        }
+
         public static Guid GuidOf(NetworkInterface n)
         {
             Guid g;

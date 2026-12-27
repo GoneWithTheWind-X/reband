@@ -6,15 +6,15 @@ using System.Reflection;
 [assembly: AssemblyProduct("Reband")]
 [assembly: AssemblyDescription("Puts MediaTek Wi-Fi back on 5 GHz after the driver drops the handshake")]
 [assembly: AssemblyCopyright("MIT License")]
-[assembly: AssemblyVersion("0.1.1.0")]
-[assembly: AssemblyFileVersion("0.1.1.0")]
+[assembly: AssemblyVersion("0.1.2.0")]
+[assembly: AssemblyFileVersion("0.1.2.0")]
 
 namespace Reband
 {
     static class AppInfo
     {
         public const string Name = "Reband";
-        public const string Version = "0.1.1";
+        public const string Version = "0.1.2";
         // Project page shown in the menu and in "Installed apps". Empty = hidden.
         public const string RepoUrl = "https://github.com/GoneWithTheWind-X/reband";
 

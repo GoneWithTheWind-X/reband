@@ -10,7 +10,7 @@ namespace Reband
     {
         public const int Connected = 8001, ConnectFailed = 8002, Disconnected = 8003;
         public const int LinkUp = 11005;                        // "wireless security succeeded": also logged on roams and on resume
-        public const int Startup = -1, ManualRetry = -2;        // internal work items, not Windows event ids
+        public const int Startup = -1, ManualRetry = -2, Tick = -3;   // internal work items, not Windows event ids
 
         public int Id;
         public DateTime Time;
@@ -152,6 +152,34 @@ namespace Reband
             }
             catch { }
             return list;
+        }
+
+        /// <summary>The driver's most recent join for this SSID, however old, or null.</summary>
+        public static RadioEvent LastJoin(byte[] ssid)
+        {
+            try
+            {
+                EventLogQuery q = new EventLogQuery("System", PathType.LogName, "*[System[Provider[@Name='" + Provider + "'] and (EventID=" + Join + ")]]");
+                q.ReverseDirection = true;
+                using (EventLogReader reader = new EventLogReader(q))
+                {
+                    for (int i = 0; i < 40; i++)
+                    {
+                        using (EventRecord r = reader.ReadEvent())
+                        {
+                            if (r == null) break;
+                            byte[] raw = Blob(r);
+                            if (raw == null) continue;
+                            RadioEvent e = new RadioEvent();
+                            e.Time = r.TimeCreated.HasValue ? r.TimeCreated.Value : DateTime.Now;
+                            e.Raw = raw;
+                            if (ParseJoin(raw, ssid, e)) { e.IsJoin = true; return e; }
+                        }
+                    }
+                }
+            }
+            catch { }
+            return null;
         }
 
         /// <summary>True when the driver logged the dropped-handshake signature for this BSSID.</summary>

@@ -69,6 +69,9 @@ namespace Reband
             return v < 300 || v > 15000 ? def : v;
         }
 
+        /// <summary>For testing the periodic re-check: when set to 1 in the registry, Windows' link events are ignored.</summary>
+        public static bool TestIgnoreEvents { get { return GetInt(KeyPath, "TestIgnoreEvents", 0) != 0; } }
+
         /// <summary>Set when "Start with Windows" is done with a sign-in task instead of the Run key.</summary>
         public static bool AutostartTask
         {

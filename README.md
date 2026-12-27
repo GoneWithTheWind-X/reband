@@ -53,7 +53,7 @@ Click the icon:
 
 | Item | What it does |
 |---|---|
-| Status lines | Network and band, the result of the last repair, and how many drops were repaired so far |
+| Status lines | Network, band and current link speed, the result of the last repair, and how many drops were repaired so far |
 | Retry 5 GHz now | One reconnect session on request, whatever the log says |
 | Repair dropped connections automatically | The main switch. Off: Reband only watches and shows the band |
 | Notifications | Off, only when a repair fails (default), or every repair |
@@ -66,6 +66,7 @@ Click the icon:
 - **It is a workaround.** The real fix has to come from MediaTek. Reband makes the failure cost a few seconds instead of leaving you on 2.4 GHz.
 - **Each reconnect interrupts Wi-Fi for about five seconds.** That happens right after a connect that already failed, typically after waking the laptop.
 - **At most four reconnects per connect.** If a network fails three sessions in a row, Reband leaves that network alone for twelve hours. It also stops after six sessions in ten minutes.
+- **Where the display comes from.** The band is what the driver logged when it joined the access point; Reband re-reads it every few seconds, so it also follows link changes that Windows does not announce. The link speed (also in the icon's tooltip) is read live from Windows. If the driver's entries cannot be read, the tooltip says "band unknown" instead of guessing.
 - **It depends on the driver's log format.** The entries it reads are not documented by MediaTek. If a driver update changes them, Reband stays idle; it cannot misfire on entries it does not recognise.
 - **Tested on one machine and one card** (see *Tested hardware* below). Other cards that use the same MediaTek driver (MT7921 / RZ608, MT7902, MT7920) may behave the same; that is untested. The setup window tells you which card your computer has. Reports are welcome.
 - **The green icon says "5 GHz"** also when the connection is on 6 GHz.
