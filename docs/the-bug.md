@@ -70,6 +70,8 @@ The same access points also offer 6 GHz. Driver 3.6.0.1441:
 | The same, adapter set to *Prefer 6GHz band* | Again 5 GHz in 10 of 10, never 6 GHz |
 | Adapter limited to 5 GHz (no fallback possible) | 7 of 8 connects came up, 1 at the first handshake; 36 dropped handshakes; 0.2 to 15.5 seconds to connect; once Windows gave up after 36 seconds |
 
+Outside these test connects Windows did try 6 GHz under the common name a few times, right after the access points had restarted. Two of those handshakes were dropped in the usual way and Windows fell back to 2.4 GHz. After Reband's reconnect Windows did not try 6 GHz again.
+
 The adapter limited to one band by the driver's *Band Selection* setting, 60 seconds allowed per connect:
 
 | Setup | Result |

@@ -14,9 +14,9 @@ If your laptop has this Wi-Fi card and your network uses one name for 2.4 GHz an
 
 ## Why this exists
 
-On the MT7922, about half of all connects to a 5 GHz access point fail in the same way: the card joins the access point, the WPA key exchange starts, and then the driver stops hearing the access point. One second later the access point gives up, and Windows connects to the same network on 2.4 GHz instead. Nothing tells you. You just get a fraction of the speed until the next reconnect happens to succeed.
+On the MT7922, connects to a 5 GHz access point often fail in the same way (about half of them in the tests, with large swings from hour to hour): the card joins the access point, the WPA key exchange starts, and then the driver stops hearing the access point. One second later the access point gives up, and Windows connects to the same network on 2.4 GHz instead. Nothing tells you. You just get a fraction of the speed until the next reconnect happens to succeed.
 
-This is a bug in MediaTek's driver, not in your router. The same failure was found and fixed in the Linux driver for this chip in October 2026. The Windows driver still had it in versions 3.4.2.1304, 3.6.0.1441 and 3.7.0.1476. No router or adapter setting we tried changes it.
+This is a bug in MediaTek's driver, not in your router. The same failure was found and fixed in the Linux driver for this chip in October 2026. The Windows driver still had it in versions 3.4.2.1304, 3.6.0.1441 and 3.7.0.1476. No router or adapter setting I tried changes it.
 
 The full story, with the evidence and a way to check your own machine, is in **[docs/the-bug.md](docs/the-bug.md)**.
 
@@ -29,7 +29,7 @@ The full story, with the evidence and a way to check your own machine, is in **[
 - The tray icon blinks amber when a drop is detected, lights its arcs one after another while reconnecting, and turns green ("5 GHz") when you are back on 5 GHz. Grey means connected on 2.4 GHz or not connected.
 - In every other situation it does nothing: networks that only have 2.4 GHz, connects where Windows itself chose 2.4 GHz, adapters from other vendors.
 
-In a test of 12 reconnects on the test laptop, one landed on 5 GHz at the first try. Reband repaired the other 11: eight with a single reconnect (about 7.5 seconds) and three after two or three reconnects (15 to 23 seconds). All 12 ended on 5 GHz.
+Reband's own log on the test laptop, from 25 to 31 December 2026 (versions 0.1.1 to 0.1.3, mostly reconnects forced in tests, some normal use), holds 35 repairs. 32 ended on 5 GHz: 31 with a single reconnect, which took 4 to 7 seconds (median 5.7), and one after three reconnects (22 seconds). Of the other three, one happened while the access points were restarting, and two followed a dropped 6 GHz handshake, which a reconnect does not bring back (see [6 GHz and networks with one band](#6-ghz-and-networks-with-one-band)).
 
 ## Install
 
@@ -44,6 +44,8 @@ Windows may show a SmartScreen warning ("Windows protected your PC") because the
 
 You can also choose **Run without installing** to try it first.
 
+To update, download the new `Reband.exe`, run it and choose **Install** again. Your settings are kept.
+
 ### Uninstall
 
 *Settings > Apps > Installed apps > Reband > Uninstall*, or run `Reband.exe /uninstall`. This removes the program, its settings and its log. If you used the *Band* menu, Windows asks for an administrator confirmation once more: the uninstall sets the Wi-Fi card back to all bands and removes the helper and the tasks of that menu.
@@ -55,7 +57,7 @@ Click the icon:
 | Item | What it does |
 |---|---|
 | Status lines | Network, band and current link speed, the result of the last repair, and how many drops were repaired so far |
-| Retry 5 GHz now | One reconnect session on request, whatever the log says |
+| Retry 5 GHz now | One reconnect session on request, whatever the log says. Not available while the card is limited to one band |
 | Repair dropped connections automatically | The main switch. Off: Reband only watches and shows the band |
 | Also return to 5 GHz after a roam to 2.4 GHz | On (default): Reband also reconnects when the laptop sits on 2.4 GHz of a network where it has used 5 GHz before. Off: it acts only on dropped handshakes |
 | Band | Automatic (all bands), or limit the Wi-Fi card to 2.4, 5 or 6 GHz only. See [Choosing the band](#choosing-the-band) |
@@ -76,7 +78,7 @@ Windows has no way to choose a band for one network. A program can ask Windows t
 
 While the card is limited to one band, Reband never moves the connection: no repair, no return to 5 GHz. It also does not try to speed up the connect, because that made things worse: restarting a failing connect on 6 GHz raised the median from 19 to 48 seconds. Windows repeats the handshake by itself until it gets through; when it gave up, it started again two or three seconds later every time. Reband shows the attempts ("connecting, 6 GHz only (3 dropped handshakes)") and asks Windows to connect again only if Windows has given up and stays idle, which never happened in the tests. A disconnect you asked for stays a disconnect.
 
-For most uses *Automatic* is the better choice: a failed handshake then costs a few seconds, because Windows falls back to 2.4 GHz at once and Reband reconnects from there. A fixed band is for what Automatic cannot do: 6 GHz on a network that uses one name for all bands (Windows never chose 6 GHz there by itself), or staying on 2.4 GHz for its range.
+For most uses *Automatic* is the better choice: a failed handshake then costs a few seconds, because Windows falls back to 2.4 GHz at once and Reband reconnects from there. A fixed band is for what Automatic cannot do: 6 GHz on a network that uses one name for all bands (in 20 test connects Windows did not choose 6 GHz there once), or staying on 2.4 GHz for its range.
 
 The band can also be set from a command line or a shortcut: `Reband.exe /setband 6` (or `all`, `2.4`, `5`). The running tray app does the rest.
 
@@ -97,8 +99,8 @@ The band can also be set from a command line or a shortcut: `Reband.exe /setband
 Reband repairs the case in which Windows falls back to 2.4 GHz of the same network. Three other cases were tested on the test laptop:
 
 - **6 GHz under a name of its own.** The driver drops the handshake there too, and there is nothing to fall back to. Of 8 connects, 3 came up within 45 seconds; in the other 5, Windows repeated the attempt nine or ten times without success. The link speed was the same as on 5 GHz (2402 Mbit/s), because the card uses 160 MHz channels on both bands.
-- **One name for 2.4, 5 and 6 GHz.** In 20 connects Windows never tried 6 GHz, also with the adapter set to *Prefer 6GHz band*. It went to 5 GHz, and Reband worked as described above.
-- **5 GHz only** (the adapter limited to 5 GHz, which is like a network with a separate 5 GHz name). 7 of 8 connects came up, but only one at the first handshake. Connecting took up to 15 seconds, and once Windows gave up after 36 seconds.
+- **One name for 2.4, 5 and 6 GHz.** In 20 test connects Windows never tried 6 GHz, also with the adapter set to *Prefer 6GHz band*. It went to 5 GHz, and Reband worked as described above. Outside those tests Windows did try 6 GHz a few times, right after the access points had restarted. Twice that handshake was dropped and Windows fell back to 2.4 GHz; Reband reconnected, but Windows did not try 6 GHz again. So a repair does not bring 6 GHz back; the connection ends on 5 GHz at the next try.
+- **5 GHz only** (the adapter limited to 5 GHz, which is like a network with a separate 5 GHz name). 7 of 8 connects came up, but only one at the first handshake. Connecting took up to 15 seconds, and once Windows gave up after 36 seconds. In a second series 6 of 8 came up within a minute (median 17 seconds).
 
 Reband does not act in the first and the third case; it shows "not connected" until Windows gets through. With this card, a network name that includes 2.4 GHz is the better choice: the connection comes up at once and Reband moves it to 5 GHz. To use 6 GHz on a network with one name for all bands, limit the card to 6 GHz: see [Choosing the band](#choosing-the-band).
 
@@ -144,6 +146,7 @@ Reband.exe /tray              run the tray app from where the file is
 Reband.exe /install           install without asking   [/noautostart] [/nolaunch]
 Reband.exe /uninstall         remove everything        [/quiet]
 Reband.exe /setband B         ask the running tray app for a band: all, 2.4, 5 or 6
+Reband.exe /bandremove        as administrator: all bands again, remove the Band menu's helper and tasks
 ```
 
 Values under `HKCU\Software\Reband` for tuning and testing (DWORD; Reband reads them while it runs):
