@@ -50,6 +50,28 @@ namespace Reband
             set { SetInt(KeyPath, "AlwaysShow", value ? 1 : 0); }
         }
 
+        /// <summary>Which explanations of the Band menu were shown already (bit 0: applies to every network, bit 1: slow connects).</summary>
+        public static int BandNotes
+        {
+            get { return GetInt(KeyPath, "BandNotes", 0); }
+            set { SetInt(KeyPath, "BandNotes", value); }
+        }
+
+        /// <summary>The band asked for on the command line ("Reband.exe /setband 5"), handed to the running tray app.</summary>
+        public static string BandRequest
+        {
+            get
+            {
+                try { using (RegistryKey k = Registry.CurrentUser.OpenSubKey(KeyPath)) return k == null ? "" : k.GetValue("BandRequest") as string ?? ""; }
+                catch { return ""; }
+            }
+            set
+            {
+                try { using (RegistryKey k = Registry.CurrentUser.CreateSubKey(KeyPath)) k.SetValue("BandRequest", value ?? ""); }
+                catch { }
+            }
+        }
+
         /// <summary>Also go back to 5 GHz when the laptop ended on 2.4 GHz for another reason than a dropped handshake.</summary>
         public static bool ReturnToHighBand
         {

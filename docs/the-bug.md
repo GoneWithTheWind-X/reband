@@ -70,6 +70,21 @@ The same access points also offer 6 GHz. Driver 3.6.0.1441:
 | The same, adapter set to *Prefer 6GHz band* | Again 5 GHz in 10 of 10, never 6 GHz |
 | Adapter limited to 5 GHz (no fallback possible) | 7 of 8 connects came up, 1 at the first handshake; 36 dropped handshakes; 0.2 to 15.5 seconds to connect; once Windows gave up after 36 seconds |
 
+The adapter limited to one band by the driver's *Band Selection* setting, 60 seconds allowed per connect:
+
+| Setup | Result |
+|---|---|
+| 6 GHz only, Windows left alone | Link in 7 of 7 connects; 0.2 to 47 seconds, median 19 |
+| 6 GHz only, the connect restarted (disconnect, pause, connect) after 6 seconds without a link | Link in 5 of 7; median 48 seconds |
+| 5 GHz only, Windows left alone | Link in 6 of 8; 0.2 to 44 seconds, median 17 |
+| The same settings half an hour later | 9 of 9 connects came up within 4 seconds |
+
+Two things follow. Restarting a failing connect does not help when there is no 2.4 GHz link in between; each handshake has about the same chance, and the pauses only cost time. And the failure rate is not constant: it changed from most handshakes failing to almost none within half an hour, on the same access points.
+
+When Windows gave up on a connect in these tests ("The specific network is not available", reason code 163851), it started an automatic connect two to three seconds later, 4 times out of 4.
+
+A program cannot choose the band per network: `WlanConnect` with a list of desired access points (`pDesiredBssidList`) was ignored. Asked for the 2.4 GHz access points only, Windows went to 5 GHz first in 15 of 15 connects; a list with one or two entries, the network name given as well, any BSS type, and a temporary profile all behaved the same.
+
 So the fallback to 2.4 GHz is the mild form of the bug. Where a network name has only one band, Windows repeats the failing attempt every few seconds, and the same fault shows as a slow or failed connect. On 6 GHz the link speed was 2402 Mbit/s, the same as on 5 GHz at 160 MHz.
 
 ## What the driver writes to the event log

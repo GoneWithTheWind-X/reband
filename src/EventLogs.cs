@@ -10,7 +10,7 @@ namespace Reband
     {
         public const int Connected = 8001, ConnectFailed = 8002, Disconnected = 8003;
         public const int LinkUp = 11005;                        // "wireless security succeeded": also logged on roams and on resume
-        public const int Startup = -1, ManualRetry = -2, Tick = -3;   // internal work items, not Windows event ids
+        public const int Startup = -1, ManualRetry = -2, Tick = -3, BandChange = -4;   // internal work items, not Windows event ids
 
         public int Id;
         public DateTime Time;
@@ -18,6 +18,11 @@ namespace Reband
         public string Profile = "";
         public string AdapterDescription = "";
         public Guid Adapter = Guid.Empty;
+        public string Arg = "";          // internal work items only
+        public int Reason;               // 8002 only: Windows' reason code
+
+        /// <summary>Windows gave up on a network it could see ("The specific network is not available"); a cancelled attempt has another code.</summary>
+        public const int ReasonGaveUp = 163851;
     }
 
     /// <summary>Reads Microsoft-Windows-WLAN-AutoConfig/Operational. Readable by a standard user, and it works with
@@ -46,6 +51,7 @@ namespace Reband
                 {
                     case "SSID": c.Ssid = v; break;
                     case "ProfileName": c.Profile = v; break;
+                    case "ReasonCode": int.TryParse(v, out c.Reason); break;
                     case "InterfaceDescription": case "Adapter": c.AdapterDescription = v; break;
                     case "InterfaceGuid": case "DeviceGuid": if (Guid.TryParse(v, out g)) c.Adapter = g; break;
                 }
@@ -54,11 +60,14 @@ namespace Reband
         }
 
         /// <summary>The most recent link-up or disconnected event, or null.</summary>
-        public static ConnEvent Latest()
+        public static ConnEvent Latest() { return Latest(false); }
+
+        /// <summary>The same, and with <paramref name="withFailures"/> also "could not connect" (8002).</summary>
+        public static ConnEvent Latest(bool withFailures)
         {
             try
             {
-                EventLogQuery q = new EventLogQuery(Channel, PathType.LogName, "*[System[(EventID=8001 or EventID=8003 or EventID=11005)]]");
+                EventLogQuery q = new EventLogQuery(Channel, PathType.LogName, withFailures ? Query : "*[System[(EventID=8001 or EventID=8003 or EventID=11005)]]");
                 q.ReverseDirection = true;
                 using (EventLogReader reader = new EventLogReader(q))
                 using (EventRecord r = reader.ReadEvent())

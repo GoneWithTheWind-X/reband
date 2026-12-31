@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.3
+
+- New: *Band* in the menu limits the Wi-Fi card to 2.4, 5 or 6 GHz only, through the driver's own band setting. A one-time setup (one administrator confirmation) makes later changes work without a prompt. The setting applies to the card on every network.
+- While the card is limited to one band, Reband does not move the connection. It shows Windows' connect attempts and asks Windows to connect again only if Windows has given up.
+- `Reband.exe /setband all|2.4|5|6` asks the running tray app for a band.
+- Uninstalling sets the card back to all bands and removes the helper and the tasks of the Band menu (administrator confirmation).
+
 ## 0.1.2
 
 - The tooltip and the menu show the current link speed.

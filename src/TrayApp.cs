@@ -13,6 +13,7 @@ namespace Reband
     sealed class TrayApp : ApplicationContext
     {
         public const string ExitSignalName = "Local\\Reband.Exit";
+        const string BandSignalName = "Local\\Reband.Band";
 
         readonly NotifyIcon icon = new NotifyIcon();
         readonly Engine engine = new Engine();
@@ -20,7 +21,7 @@ namespace Reband
         readonly Control ui = new Control();          // only used to get back onto the UI thread
         readonly Dictionary<string, Icon> frames;
         readonly ContextMenuStrip menu = new ContextMenuStrip();
-        ToolStripMenuItem miStatus, miNote, miStats, miRetry, miEnabled, miReturn, miNotifyOff, miNotifyProblems, miNotifyAll, miAlwaysShow, miAutostart, miAbout;
+        ToolStripMenuItem miStatus, miBandNote, miNote, miStats, miRetry, miEnabled, miReturn, miBand, miNotifyOff, miNotifyProblems, miNotifyAll, miAlwaysShow, miAutostart, miAbout;
         Status status = new Status();
         double speed;                               // link speed in Mbit/s, 0 = unknown or no link
         int tick;
@@ -46,6 +47,7 @@ namespace Reband
             engine.Start();
 
             ListenForExit();
+            ListenForBand();
             if (Settings.AlwaysShow) PromoteLater();
         }
 
@@ -55,7 +57,7 @@ namespace Reband
         {
             Status before = status;
             status = s;
-            if (s.Activity == Activity.Drop || s.Activity == Activity.Retrying || s.Activity == Activity.Success)
+            if (s.Activity == Activity.Drop || s.Activity == Activity.Retrying || s.Activity == Activity.Success || s.Activity == Activity.Busy)
             {
                 if (before.Activity != s.Activity) tick = 0;
                 animation.Start();
@@ -99,7 +101,7 @@ namespace Reband
             switch (status.Activity)
             {
                 case Activity.Drop: return tick % 2 == 0 ? "drop1" : "drop0";
-                case Activity.Retrying: return "retry" + (tick % 4);
+                case Activity.Retrying: case Activity.Busy: return "retry" + (tick % 4);
                 case Activity.Success: return tick % 2 == 0 ? "ok1" : "ok0";
                 case Activity.GaveUp: return "gaveup";
             }
@@ -120,7 +122,10 @@ namespace Reband
             {
                 case Activity.Drop: return name + "5 GHz handshake dropped";
                 case Activity.Retrying: return name + "reconnecting to 5 GHz (try " + status.Try + " of " + Engine.MaxTries + ")";
+                case Activity.Busy: return name + status.Note;
             }
+            BandState band = engine.Band;
+            if (band.FixedBand != 0 && status.Link != Link.Unsupported) return name + Line() + " (" + band.Selected.Text + ")";
             return name + Line() + (Settings.Enabled || status.Link == Link.Unsupported ? "" : " (retries off)");
         }
 
@@ -150,6 +155,8 @@ namespace Reband
             ToolStripMenuItem title = Disabled(AppInfo.Name + " " + AppInfo.Version);
             title.Font = new Font(menu.Font, FontStyle.Bold);
             miStatus = Disabled("");
+            miBandNote = Disabled("");
+            miBand = new ToolStripMenuItem("Band");
             miNote = Disabled("");
             miStats = Disabled("");
             miRetry = new ToolStripMenuItem("Retry 5 GHz now", null, delegate { engine.RetryNow(); });
@@ -184,8 +191,8 @@ namespace Reband
 
             menu.Items.AddRange(new ToolStripItem[]
             {
-                title, miStatus, miNote, miStats, new ToolStripSeparator(),
-                miRetry, miEnabled, miReturn, notify, miAlwaysShow, miAutostart, new ToolStripSeparator(),
+                title, miStatus, miBandNote, miNote, miStats, new ToolStripSeparator(),
+                miRetry, miEnabled, miReturn, miBand, notify, miAlwaysShow, miAutostart, new ToolStripSeparator(),
                 log, miAbout, new ToolStripSeparator(), exit
             });
             menu.Opening += delegate { RefreshMenu(); };
@@ -204,19 +211,142 @@ namespace Reband
             miStatus.Text = char.ToUpperInvariant(line[0]) + line.Substring(1);
             if (status.Activity == Activity.Retrying || status.Activity == Activity.Drop)
                 miStatus.Text = "Reconnecting to 5 GHz (try " + status.Try + " of " + Engine.MaxTries + ")";
+            if (status.Activity == Activity.Busy && status.Note.Length > 0) miStatus.Text = char.ToUpperInvariant(status.Note[0]) + status.Note.Substring(1);
             miNote.Text = status.Note;
-            miNote.Visible = status.Note.Length > 0;
+            miNote.Visible = status.Note.Length > 0 && status.Activity != Activity.Busy;
+            BandState band = engine.Band;
+            miBandNote.Visible = band.FixedBand != 0;
+            if (band.FixedBand != 0) miBandNote.Text = "The Wi-Fi card is limited to " + band.Selected.Text;
+            miBand.Visible = band.Supported;
+            miBand.DropDownItems.Clear();
+            foreach (BandOption o in band.Options)
+            {
+                if (o.Band < 0) continue;
+                BandOption option = o;
+                ToolStripMenuItem item = new ToolStripMenuItem(o.Text, null, delegate { ChooseBand(option); });
+                item.Checked = o.Value == band.Current;
+                item.Enabled = !engine.Busy;
+                miBand.DropDownItems.Add(item);
+            }
+            miBand.DropDownItems.Add(new ToolStripSeparator());
+            miBand.DropDownItems.Add(Disabled("Applies to the Wi-Fi card, on every network"));
             int drops = Settings.Drops, recovered = Settings.Recovered;
             miStats.Text = drops == 0 ? "No dropped 5 GHz handshakes seen yet" : "Repaired " + recovered + " of " + drops + " dropped connections";
-            miRetry.Enabled = !engine.Busy && (status.Link == Link.Low || status.Link == Link.Unknown);
+            miRetry.Enabled = !engine.Busy && band.FixedBand == 0 && (status.Link == Link.Low || status.Link == Link.Unknown);
             miEnabled.Checked = Settings.Enabled;
             miReturn.Checked = Settings.ReturnToHighBand;
-            miReturn.Enabled = Settings.Enabled;
+            miReturn.Enabled = Settings.Enabled && band.FixedBand == 0;
             int n = Settings.Notify;
             miNotifyOff.Checked = n == 0; miNotifyProblems.Checked = n == 1; miNotifyAll.Checked = n >= 2;
             miAlwaysShow.Checked = Settings.AlwaysShow;
             miAutostart.Checked = Autostart.Enabled;
             miAbout.Visible = AppInfo.RepoUrl.Length > 0;
+        }
+
+        // ---- the band choice ----------------------------------------------------------------------------------
+
+        const string ScopeNote = "This is a setting of the Wi-Fi card, not of this network: it applies to every network, and a place without that band has no Wi-Fi until you choose \"Automatic (all bands)\" again.";
+        const string SlowNote = "With one band only, the card has no other band to fall back to. Because of the driver's handshake bug, connecting then takes longer: about 20 seconds in tests, sometimes more than a minute. Reband cannot shorten that; it shows the attempts and leaves the retrying to Windows.";
+        const string SetupNote = "Choosing a band changes a setting of the Wi-Fi card's driver, and Windows allows that only with administrator rights.\n\nReband can set this up once. Windows will ask for your confirmation now; after that the band can be changed here without being asked again.\n\nThe setup puts a small helper under Program Files and adds one scheduled task per band. Uninstalling Reband removes them.";
+
+        void ChooseBand(BandOption o)
+        {
+            BandState band = engine.Band;
+            if (o.Value == band.Current || engine.Busy) return;
+            if (o.Band > 0)
+            {
+                int shown = Settings.BandNotes, need = o.Band > 1 ? 3 : 1;
+                if ((shown & need) != need)
+                {
+                    string text = o.Text + "\n\n" + ((need & ~shown & 2) != 0 ? SlowNote + "\n\n" : "") + ScopeNote;
+                    if (MessageBox.Show(text, AppInfo.Name, MessageBoxButtons.OKCancel, MessageBoxIcon.Information) != DialogResult.OK) return;
+                    Settings.BandNotes = shown | need;
+                }
+            }
+            Thread t = new Thread(delegate()
+            {
+                if (!BandControl.HelperReady(band))
+                {
+                    bool go = false;
+                    try { go = (bool)ui.Invoke((Func<bool>)delegate { return MessageBox.Show(SetupNote, AppInfo.Name, MessageBoxButtons.OKCancel, MessageBoxIcon.Information) == DialogResult.OK; }); }
+                    catch { }
+                    if (!go) return;
+                    bool ok = BandControl.RunElevated("bandsetup") && BandControl.HelperReady(band);
+                    Log.Write("Band: one-time setup " + (ok ? "done" : "not completed"));
+                    if (!ok)
+                    {
+                        try
+                        {
+                            ui.BeginInvoke((Action)delegate
+                            {
+                                MessageBox.Show("The setup was not completed, so the band was not changed.\n\nIt needs a Windows account with administrator rights and your confirmation in the Windows prompt.",
+                                    AppInfo.Name, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                            });
+                        }
+                        catch { }
+                        return;
+                    }
+                }
+                engine.ChooseBand(o);
+            });
+            t.IsBackground = true;
+            t.Start();
+        }
+
+        /// <summary>"Reband.exe /setband 5": hands the wish to the running tray app, which treats it like a click in its Band menu.</summary>
+        public static bool RequestBand(string wish)
+        {
+            try
+            {
+                EventWaitHandle signal;
+                if (BandOfWish(wish) < 0 || !EventWaitHandle.TryOpenExisting(BandSignalName, out signal)) return false;
+                Settings.BandRequest = wish;
+                using (signal) signal.Set();
+                return true;
+            }
+            catch { return false; }
+        }
+
+        /// <summary>"all" / "auto" = 0, "2.4" = 1, "5" = 2, "6" = 3; with or without "g" or "ghz". -1 = not understood.</summary>
+        static int BandOfWish(string wish)
+        {
+            string w = (wish ?? "").Trim().ToLowerInvariant().Replace(" ", "").Replace("ghz", "").Replace("g", "").Replace(",", ".");
+            switch (w)
+            {
+                case "all": case "auto": case "automatic": return 0;
+                case "2.4": case "24": return 1;
+                case "5": return 2;
+                case "6": return 3;
+                default: return -1;
+            }
+        }
+
+        void ListenForBand()
+        {
+            try
+            {
+                EventWaitHandle signal = new EventWaitHandle(false, EventResetMode.AutoReset, BandSignalName);
+                Thread t = new Thread(delegate()
+                {
+                    while (true)
+                    {
+                        signal.WaitOne();
+                        try
+                        {
+                            ui.BeginInvoke((Action)delegate
+                            {
+                                int wanted = BandOfWish(Settings.BandRequest);
+                                BandOption o = engine.Band.Options.Find(x => x.Band == wanted);
+                                if (o != null) ChooseBand(o);
+                            });
+                        }
+                        catch { return; }
+                    }
+                });
+                t.IsBackground = true;
+                t.Start();
+            }
+            catch { }
         }
 
         void OnIconMouseUp(object sender, MouseEventArgs e)

@@ -14,7 +14,7 @@ namespace Reband
     static class AppInfo
     {
         public const string Name = "Reband";
-        public const string Version = "0.1.2";
+        public const string Version = "0.1.3";
         // Project page shown in the menu and in "Installed apps". Empty = hidden.
         public const string RepoUrl = "https://github.com/GoneWithTheWind-X/reband";
 

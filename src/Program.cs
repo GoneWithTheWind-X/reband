@@ -12,6 +12,10 @@ namespace Reband
         /// Reband.exe /tray           run the tray app from wherever the .exe is
         /// Reband.exe /install        install for the current user without asking  [/noautostart] [/nolaunch]
         /// Reband.exe /uninstall      remove everything                            [/quiet]
+        /// Reband.exe /setband B      ask the running tray app for a band: all, 2.4, 5 or 6 (as in its Band menu)
+        /// Reband.exe /bandsetup SID  with administrator rights: one-time setup for the Band menu (helper copy, tasks)
+        /// Reband.exe /band VALUE     with administrator rights, started by a task: set the driver's band setting
+        /// Reband.exe /bandremove     with administrator rights: all bands again, remove the helper copy and the tasks
         /// Reband.exe /export-icon F  developer: write the application icon
         /// Reband.exe /export-frames D  developer: write PNGs of all tray frames
         /// Reband.exe /export-setup F   developer: write a picture of the setup window
@@ -19,6 +23,14 @@ namespace Reband
         [STAThread]
         static int Main(string[] args)
         {
+            string first = args.Length > 0 ? args[0].TrimStart('/', '-').ToLowerInvariant() : "";
+            if (first == "band" || first == "bandsetup" || first == "bandremove")
+            {
+                // These run with full rights: no window, no log file, just an exit code.
+                try { return first == "band" ? BandControl.Apply(args) : first == "bandsetup" ? BandControl.Setup(args) : BandControl.Remove(); }
+                catch { return 9; }
+            }
+
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             Application.ThreadException += delegate(object s, ThreadExceptionEventArgs e) { Log.Write("UI error: " + e.Exception); };
@@ -46,6 +58,8 @@ namespace Reband
                         return 0;
                     case "tray":
                         return RunTray();
+                    case "setband":
+                        return TrayApp.RequestBand(args.Length > 1 ? args[1] : "") ? 0 : 1;
                 }
 
                 if (AppInfo.RunningInstalled) return RunTray();

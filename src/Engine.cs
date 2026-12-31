@@ -11,7 +11,7 @@ using System.Threading;
 namespace Reband
 {
     enum Link { Unsupported, Disconnected, Unknown, Low, High }
-    enum Activity { Idle, Drop, Retrying, Success, GaveUp }
+    enum Activity { Idle, Drop, Retrying, Success, GaveUp, Busy }     // Busy: something is going on, the note says what
     enum SessionKind { Drop, Manual, Return }
 
     /// <summary>What the tray shows.</summary>
@@ -68,12 +68,17 @@ namespace Reband
         long lastBytes = -1;
         DateTime lastBytesAt;
         double trafficKbps;
+        BandState band = new BandState();            // the driver's band setting; replaced as a whole, never changed in place
+        int nudges;                                  // connect requests made because Windows had given up (one band only)
+        DateTime nextNudge = DateTime.MinValue;
+        static readonly int[] NudgeWaitSeconds = { 30, 60, 120, 300, 900, 1800 };
         readonly Dictionary<string, string> highBandKnown = new Dictionary<string, string>();
         readonly Dictionary<string, string> profiles = new Dictionary<string, string>();
         Status current = new Status();
 
         public Status Current { get { lock (gate) return current.Clone(); } }
         public bool Busy { get { return busy; } }
+        public BandState Band { get { lock (gate) return band; } }
 
         public void Start()
         {
@@ -111,6 +116,16 @@ namespace Reband
             if (busy) return;
             ConnEvent c = new ConnEvent();
             c.Id = ConnEvent.ManualRetry;
+            queue.Add(c);
+        }
+
+        /// <summary>Menu command: limit the Wi-Fi card to one band, or allow all bands again.</summary>
+        public void ChooseBand(BandOption o)
+        {
+            if (busy) return;
+            ConnEvent c = new ConnEvent();
+            c.Id = ConnEvent.BandChange;
+            c.Arg = o.Value;
             queue.Add(c);
         }
 
@@ -155,6 +170,7 @@ namespace Reband
             if (c.Id == ConnEvent.Startup) { Startup(); return; }
             if (c.Id == ConnEvent.ManualRetry) { Manual(); return; }
             if (c.Id == ConnEvent.Tick) { Tick(); return; }
+            if (c.Id == ConnEvent.BandChange) { ChangeBand(c.Arg); return; }
             if (c.Time <= ignoreUntil) return;
             if (c.Id == ConnEvent.Disconnected) { Publish(Link.Disconnected, Activity.Idle, "", "", 0, ""); return; }
             if (c.Id == ConnEvent.Connected && c.Profile.Length > 0) lock (profiles) profiles[c.Ssid] = c.Profile;
@@ -178,16 +194,18 @@ namespace Reband
             NetworkInterface ad = Wlan.FindAdapter(lastConn == null ? null : lastConn.AdapterDescription);
             bool up = ad != null && ad.OperationalStatus == OperationalStatus.Up;
             double now = Wlan.SpeedMbps(ad);
+            if (++ticks % 12 == 0 && ad != null) ReadBand(ad);      // someone may have changed it in Device Manager
             if (!up)
             {
-                if (cur.Link != Link.Disconnected) Publish(Link.Disconnected, Activity.Idle, "", "", 0, "");
                 SetSpeed(0);
+                if (ad != null && Band.FixedBand > 1) WatchConnect(cur, ad);
+                else if (cur.Link != Link.Disconnected || cur.Activity != Activity.Idle) Publish(Link.Disconnected, Activity.Idle, "", "", 0, "");
                 return;
             }
 
             // A 2.4 GHz link of this card cannot be faster than about 574 Mbit/s: a higher speed means the band we show is stale.
             bool suspicious = cur.Link == Link.Disconnected || cur.Link == Link.Unknown || (cur.Link == Link.Low && now > 650);
-            if (suspicious || ++ticks % 3 == 0)
+            if (suspicious || ticks % 3 == 0)
             {
                 string ssid = cur.Ssid.Length > 0 ? cur.Ssid : lastConn != null ? lastConn.Ssid : "";
                 if (ssid.Length == 0)
@@ -211,6 +229,110 @@ namespace Reband
             SetSpeed(now);
             MeasureTraffic(ad);
             if (cur.Link == Link.Low && (cur.Activity == Activity.Idle || cur.Activity == Activity.GaveUp)) MaybeReturn(cur, ad);
+        }
+
+        // ---- the band choice: the card limited to one band ------------------------------------------------------
+
+        void ReadBand(NetworkInterface ad)
+        {
+            BandState now = BandControl.Read(ad);
+            if (now.Options.Count == 0) return;          // not readable at the moment (the card is restarting)
+            BandState before = Band;
+            lock (gate) band = now;
+            if (now.Current == before.Current) return;
+            BandOption o = now.Selected;
+            if (before.Options.Count > 0) Log.Write("Band setting of the Wi-Fi card is now: " + (o == null ? now.Current : o.Text));
+            else if (now.FixedBand != 0) Log.Write("The Wi-Fi card is limited to " + o.Text + " (Band menu)");
+            lowSsid = ""; returnTries = 0; notInReach = false; nextReturn = DateTime.MaxValue;
+            nudges = 0; nextNudge = DateTime.MinValue;
+        }
+
+        void ChangeBand(string value)
+        {
+            NetworkInterface ad = Wlan.FindAdapter(lastConn == null ? null : lastConn.AdapterDescription);
+            BandState s = BandControl.Read(ad);
+            BandOption o = s.Options.Find(x => x.Value == value);
+            if (ad == null || o == null || s.Current == value) return;
+            DateTime start = DateTime.Now;
+            bool done = false;
+            busy = true;
+            try
+            {
+                Log.Write("Band: switching the Wi-Fi card to " + o.Text);
+                Publish(Link.Disconnected, Activity.Busy, "", "", 0, "switching to " + o.Text);
+                if (BandControl.Start(o))
+                {
+                    Stopwatch sw = Stopwatch.StartNew();
+                    while (!done && sw.ElapsedMilliseconds < 30000 && !stopping)
+                    {
+                        Thread.Sleep(500);
+                        done = BandControl.Read(Wlan.FindAdapter(ad.Description)).Current == value;   // the card is gone while it restarts
+                    }
+                    // The value is written just before the card is switched off and on: wait until it is back.
+                    for (int i = 0; done && i < 30 && !stopping; i++)
+                    {
+                        Thread.Sleep(500);
+                        if (i >= 6 && Wlan.FindAdapter(ad.Description) != null) break;
+                    }
+                }
+            }
+            finally
+            {
+                lastJoinHandled = start;          // a link that came up meanwhile is picked up by the next check
+                busy = false;
+            }
+            NetworkInterface after = Wlan.FindAdapter(ad.Description);
+            if (after != null) ReadBand(after);
+            if (!done) Log.Write("Band: the setting did not change (is the one-time setup still in place?)");
+            Publish(Link.Disconnected, Activity.Idle, "", "", 0, done ? "" : "The band could not be changed");
+        }
+
+        /// <summary>
+        /// One band only, no link. There is no 2.4 GHz to fall back to, so Windows repeats the handshake until it gets
+        /// through. Measured on 6 GHz: restarting the attempt made it slower (median 48 s against 19 s), so this only
+        /// shows what is going on, and asks Windows to connect again once it has given up.
+        /// </summary>
+        void WatchConnect(Status cur, NetworkInterface ad)
+        {
+            string ssid = lastConn != null ? lastConn.Ssid : "";
+            BandOption chosen = Band.Selected;
+            if (ssid.Length == 0 || chosen == null)
+            {
+                if (cur.Link != Link.Disconnected || cur.Activity != Activity.Idle) Publish(Link.Disconnected, Activity.Idle, "", "", 0, "");
+                return;
+            }
+            List<RadioEvent> seen = DriverLog.Read(DateTime.Now.AddSeconds(-90), Encoding.UTF8.GetBytes(ssid));
+            RadioEvent lastJoin = seen.LastOrDefault(x => x.IsJoin);
+            if (lastJoin != null && (DateTime.Now - lastJoin.Time).TotalSeconds < 12)
+            {
+                int drops = CountDrops(seen, DateTime.MaxValue);
+                string note = "connecting, " + chosen.Text + (drops > 0 ? " (" + drops + " dropped handshake" + (drops == 1 ? ")" : "s)") : "");
+                if (cur.Activity != Activity.Busy || cur.Note != note) Publish(Link.Disconnected, Activity.Busy, ssid, "", 0, note);
+                return;
+            }
+            if (cur.Link != Link.Disconnected || cur.Activity != Activity.Idle) Publish(Link.Disconnected, Activity.Idle, "", "", 0, "");
+
+            // Windows is not trying. If its last word on this network was that it gave up (not an attempt somebody
+            // cancelled, not a disconnect), and handshakes were dropped before that, ask it to connect again; with
+            // growing pauses.
+            if (!Settings.Enabled || DateTime.Now < nextNudge) return;
+            ConnEvent latest = WlanLog.Latest(true);
+            if (latest == null || latest.Id != ConnEvent.ConnectFailed || latest.Reason != ConnEvent.ReasonGaveUp || latest.Ssid != ssid) return;
+            if ((DateTime.Now - latest.Time).TotalSeconds < 15) return;
+            if (CountDrops(DriverLog.Read(latest.Time.AddSeconds(-90), Encoding.UTF8.GetBytes(ssid)), latest.Time.AddSeconds(2)) == 0) return;
+            string profile = ProfileOf(ssid);
+            if (profile.Length == 0) return;
+            nextNudge = DateTime.Now.AddSeconds(NudgeWaitSeconds[Math.Min(nudges, NudgeWaitSeconds.Length - 1)]);
+            nudges++;
+            Log.Write(ssid + ": Windows gave up connecting (" + chosen.Text + ") - asking it to connect again");
+            Wlan.Connect(Wlan.GuidOf(ad), profile);
+        }
+
+        /// <summary>How many of these driver events are dropped handshakes (up to the given time).</summary>
+        static int CountDrops(List<RadioEvent> seen, DateTime until)
+        {
+            List<RadioEvent> joins = seen.Where(x => x.IsJoin).ToList();
+            return seen.Count(e => !e.IsJoin && e.Time <= until && joins.Any(j => j.Time <= e.Time && DriverLog.IsHandshakeDrop(e, j.Bssid)));
         }
 
         // ---- going back to the high band after a roam (not a dropped handshake) ---------------------------------
@@ -269,6 +391,7 @@ namespace Reband
         void MaybeReturn(Status cur, NetworkInterface ad)
         {
             if (!Settings.Enabled || !Settings.ReturnToHighBand || DateTime.Now < nextReturn || cur.Ssid.Length == 0 || cur.Ssid != lowSsid) return;
+            if (Band.FixedBand != 0) return;
             byte[] ssid = Encoding.UTF8.GetBytes(cur.Ssid);
             string key = Hex(ssid);
             string band = HighBandOf(cur.Ssid, key, "");
@@ -328,6 +451,7 @@ namespace Reband
             }
             CardInfo card = Wlan.Card();
             Log.Write("Started " + AppInfo.Version + " on " + ad.Description + (card.ChipLine.Length > 0 ? " (" + card.ChipLine + ")" : ""));
+            ReadBand(ad);
             if (ad.OperationalStatus != OperationalStatus.Up) { Publish(Link.Disconnected, Activity.Idle, "", "", 0, ""); return; }
             // Whatever brought the current link up may have happened before we were started (boot, sign-in). If the
             // driver log shows that this link is a fallback after a dropped handshake, it is still ours to repair.
@@ -356,6 +480,15 @@ namespace Reband
             if (last == null) { Publish(Link.Unknown, Activity.Idle, c.Ssid, "", 0, "Connected; the driver log shows no band"); ReadSpeed(); return; }
             lastJoinHandled = last.Time;
             string key = Hex(ssid);
+            nudges = 0; nextNudge = DateTime.MinValue;
+            if (Band.FixedBand != 0)
+            {
+                // The card is limited to one band on the user's word: show where it is, never move it.
+                if (last.HighBand) RememberHighBand(c.Ssid, key, BandName(last));
+                Publish(last.HighBand ? Link.High : Link.Low, Activity.Idle, c.Ssid, BandName(last), 0, "");
+                ReadSpeed();
+                return;
+            }
             if (last.HighBand)
             {
                 RememberHighBand(c.Ssid, key, BandName(last));
@@ -413,6 +546,7 @@ namespace Reband
             ConnEvent c = lastConn ?? WlanLog.Latest();
             NetworkInterface ad = Wlan.FindAdapter(c == null ? null : c.AdapterDescription);
             if (c == null || c.Id == ConnEvent.Disconnected || ad == null || ad.OperationalStatus != OperationalStatus.Up) return;
+            if (Band.FixedBand != 0) return;       // one band only: there is nothing to move to
             if (c.Adapter == Guid.Empty) c.Adapter = Wlan.GuidOf(ad);
             if (c.Profile.Length == 0) c.Profile = ProfileOf(c.Ssid);
             byte[] ssid = Encoding.UTF8.GetBytes(c.Ssid);

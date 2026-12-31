@@ -68,7 +68,7 @@ namespace Reband
             finally { try { File.Delete(file); } catch { } }
         }
 
-        static int Schtasks(string arguments)
+        internal static int Schtasks(string arguments)
         {
             try
             {
@@ -178,6 +178,8 @@ namespace Reband
         public static void Uninstall(bool quiet)
         {
             StopRunningCopy();
+            // The band helper (Program Files, scheduled tasks) was set up with administrator rights and needs them to go.
+            bool helperLeft = BandControl.HelperPresent && !BandControl.RunElevated("bandremove");
             Autostart.Set(false, null);
             try { File.Delete(StartMenuLink); } catch { }
             try { Registry.CurrentUser.DeleteSubKeyTree(UninstallKey, false); } catch { }
@@ -192,7 +194,9 @@ namespace Reband
                 cleanup.WorkingDirectory = Path.GetTempPath();
                 try { Process.Start(cleanup); } catch { }
             }
-            if (!quiet) MessageBox.Show(AppInfo.Name + " was removed from this computer.", AppInfo.Name, MessageBoxButtons.OK, MessageBoxIcon.Information);
+            if (!quiet) MessageBox.Show(AppInfo.Name + " was removed from this computer."
+                + (helperLeft ? "\n\nThe band helper was not removed, because that needs an administrator confirmation. Run \"Reband.exe /bandremove\" as administrator, or delete the tasks named \"Reband band ...\" in Task Scheduler and the folder Reband under Program Files." : ""),
+                AppInfo.Name, MessageBoxButtons.OK, helperLeft ? MessageBoxIcon.Warning : MessageBoxIcon.Information);
         }
 
         /// <summary>Asks a running tray copy to exit and waits for it (it finishes a repair in progress first).</summary>
